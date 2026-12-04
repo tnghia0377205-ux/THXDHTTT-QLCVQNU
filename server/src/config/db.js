@@ -1,0 +1,173 @@
+const path = require('path');
+const { spawn } = require('child_process');
+const readline = require('readline');
+const mssql = require('mssql');
+
+const AUTH_MODE = (process.env.DB_AUTH_MODE || 'windows').toLowerCase();
+const DB_SERVER = process.env.DB_SERVER || 'localhost';
+const DB_NAME = process.env.DB_NAME || 'CongVanSoQNU';
+const DB_PORT = Number(process.env.DB_PORT || 1433);
+
+let mssqlPoolPromise = null;
+
+function getMssqlPool() {
+  if (!mssqlPoolPromise) {
+    const config = {
+      server: DB_SERVER,
+      port: DB_PORT,
+      database: DB_NAME,
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      pool: { max: 15, min: 2, idleTimeoutMillis: 30000 },
+      options: {
+        encrypt: false,
+        trustServerCertificate: true,
+      },
+    };
+    mssqlPoolPromise = new mssql.ConnectionPool(config).connect();
+  }
+  return mssqlPoolPromise;
+}
+
+class PowerShellSqlClient {
+  constructor(connectionString) {
+    this.connectionString = connectionString;
+    this.proc = null;
+    this.pending = new Map();
+    this.queue = Promise.resolve();
+    this.seq = 0;
+  }
+
+  _ensureStarted() {
+    if (this.proc && !this.proc.killed) return;
+    const workerPath = path.join(__dirname, 'sqlWorker.ps1');
+    this.proc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', workerPath, '-ConnectionString', this.connectionString],
+      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+    );
+
+    const rl = readline.createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      try {
+        const msg = JSON.parse(line);
+        const handler = this.pending.get(msg.id);
+        if (handler) {
+          this.pending.delete(msg.id);
+          if (msg.ok) handler.resolve(msg);
+          else handler.reject(new Error(msg.error || 'SQL execution error'));
+        }
+      } catch (err) {
+        console.error('SQL worker parse error:', err.message, line);
+      }
+    });
+
+    this.proc.stderr.on('data', (chunk) => {
+      const text = chunk.toString('utf8').trim();
+      if (text) console.error('[SQL Worker stderr]:', text);
+    });
+
+    this.proc.on('exit', (code) => {
+      for (const [, handler] of this.pending.entries()) {
+        handler.reject(new Error(`SQL worker exited with code ${code}`));
+      }
+      this.pending.clear();
+      this.proc = null;
+    });
+  }
+
+  _send(op, sqlText = '', params = {}) {
+    return new Promise((resolve, reject) => {
+      this._ensureStarted();
+      const id = String(++this.seq);
+      this.pending.set(id, { resolve, reject });
+      const payload = JSON.stringify({ id, op, sql: sqlText, params }) + '\n';
+      this.proc.stdin.write(payload, 'utf8');
+    });
+  }
+
+  runExclusive(fn) {
+    const next = this.queue.then(fn, fn);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  query(sqlText, params = {}) {
+    return this.runExclusive(() => this._send('query', sqlText, params));
+  }
+
+  async transaction(fn) {
+    return this.runExclusive(async () => {
+      await this._send('begin');
+      try {
+        const txCtx = {
+          query: (sqlText, params = {}) => this._send('query', sqlText, params),
+        };
+        const result = await fn(txCtx);
+        await this._send('commit');
+        return result;
+      } catch (err) {
+        try {
+          await this._send('rollback');
+        } catch (_) {}
+        throw err;
+      }
+    });
+  }
+}
+
+const windowsConnStr = `Server=${DB_SERVER};Database=${DB_NAME};Integrated Security=True;TrustServerCertificate=True;MultipleActiveResultSets=True;`;
+const winClient = AUTH_MODE === 'windows' ? new PowerShellSqlClient(windowsConnStr) : null;
+
+function bindMssqlParams(request, params = {}) {
+  for (const [key, val] of Object.entries(params || {})) {
+    const cleanKey = key.replace(/^@/, '');
+    request.input(cleanKey, val === undefined ? null : val);
+  }
+  return request;
+}
+
+async function query(sqlText, params = {}) {
+  if (AUTH_MODE === 'windows') {
+    return winClient.query(sqlText, params);
+  }
+  const pool = await getMssqlPool();
+  const request = bindMssqlParams(pool.request(), params);
+  return request.query(sqlText);
+}
+
+async function transaction(fn) {
+  if (AUTH_MODE === 'windows') {
+    return winClient.transaction(fn);
+  }
+  const pool = await getMssqlPool();
+  const tx = new mssql.Transaction(pool);
+  await tx.begin();
+  try {
+    const txCtx = {
+      query: async (sqlText, params = {}) => {
+        const request = bindMssqlParams(new mssql.Request(tx), params);
+        return request.query(sqlText);
+      },
+    };
+    const result = await fn(txCtx);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    await tx.rollback();
+    throw err;
+  }
+}
+
+async function ping() {
+  const res = await query('SELECT 1 AS ok, DB_NAME() AS dbName');
+  return res.recordset[0];
+}
+
+module.exports = {
+  query,
+  transaction,
+  ping,
+  AUTH_MODE,
+};

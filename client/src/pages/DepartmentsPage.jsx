@@ -1,0 +1,249 @@
+import React, { useEffect, useState } from 'react';
+import { Building2, Plus, Edit3, GitMerge } from 'lucide-react';
+import { apiFetch } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+
+export default function DepartmentsPage({ searchQuery = '' }) {
+  const { user } = useAuth();
+  const isAdmin = user?.roleCode === 'ADMIN';
+  const [depts, setDepts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({ code: '', name: '', unitType: 'Phòng ban', parentId: '' });
+  const [err, setErr] = useState('');
+
+  async function load() {
+    setLoading(true);
+    try {
+      const res = await apiFetch('/departments');
+      setDepts(res.departments || []);
+    } catch {}
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  function openNew() {
+    setEditing(null);
+    setForm({ code: '', name: '', unitType: 'Phòng ban', parentId: depts[0]?.DepartmentId || '' });
+    setErr('');
+    setShowModal(true);
+  }
+
+  function openEdit(d) {
+    setEditing(d);
+    setForm({
+      code: d.Code,
+      name: d.Name,
+      unitType: d.UnitType,
+      parentId: d.ParentId || '',
+    });
+    setErr('');
+    setShowModal(true);
+  }
+
+  async function handleSave(e) {
+    e.preventDefault();
+    setErr('');
+    try {
+      const payload = { ...form, parentId: form.parentId ? Number(form.parentId) : null };
+      if (editing) {
+        await apiFetch(`/departments/${editing.DepartmentId}`, { method: 'PUT', body: JSON.stringify(payload) });
+      } else {
+        await apiFetch('/departments', { method: 'POST', body: JSON.stringify(payload) });
+      }
+      setShowModal(false);
+      load();
+    } catch (ex) {
+      setErr(ex.message);
+    }
+  }
+
+  async function deactivateOrMerge(d) {
+    const mergeId = window.prompt(
+      `Vô hiệu hóa đơn vị "${d.Name}" (bảo toàn lịch sử).\nNếu muốn sáp nhập cán bộ sang đơn vị khác, nhập ID đơn vị đích (để trống nếu chỉ vô hiệu hóa):`
+    );
+    if (mergeId === null) return;
+    try {
+      await apiFetch(`/departments/${d.DepartmentId}/deactivate`, {
+        method: 'POST',
+        body: JSON.stringify({ mergeIntoDepartmentId: mergeId ? Number(mergeId) : null }),
+      });
+      load();
+    } catch (ex) {
+      alert(ex.message);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Quản lý Đơn vị & Cơ cấu tổ chức</h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Cơ cấu Ban Giám hiệu, Khoa, Phòng ban, Trung tâm trực thuộc Trường Đại học Quy Nhơn
+          </p>
+        </div>
+        {isAdmin && (
+          <button
+            onClick={openNew}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+          >
+            <Plus className="w-4 h-4" /> Thêm đơn vị mới
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {loading ? (
+          <div className="col-span-full py-10 text-center text-sm text-slate-500">Đang tải cơ cấu đơn vị...</div>
+        ) : (
+          depts
+            .filter((d) => {
+              const q = searchQuery.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                d.Code?.toLowerCase().includes(q) ||
+                d.Name?.toLowerCase().includes(q) ||
+                d.UnitType?.toLowerCase().includes(q) ||
+                d.HeadName?.toLowerCase().includes(q)
+              );
+            })
+            .map((d) => (
+            <div
+              key={d.DepartmentId}
+              className={`bg-white p-5 rounded-xl border shadow-xs space-y-3 ${
+                d.IsActive ? 'border-slate-200/80' : 'border-slate-200 opacity-60'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                    <Building2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-blue-700">
+                      #{d.DepartmentId} · {d.Code}
+                    </div>
+                    <div className="text-sm font-bold text-slate-900">{d.Name}</div>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded bg-slate-100 text-slate-700">
+                  {d.UnitType}
+                </span>
+              </div>
+
+              <div className="text-xs text-slate-500 space-y-1">
+                <div>Trực thuộc: {d.ParentName || 'Cấp Trường'}</div>
+                <div>Trưởng đơn vị: {d.HeadName || 'Chưa gán'}</div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center text-xs">
+                <div>
+                  <div className="text-slate-400">Cán bộ</div>
+                  <div className="font-bold text-slate-900">{d.StaffCount}</div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Công văn</div>
+                  <div className="font-bold text-slate-900">{d.DocumentCount}</div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Việc đang mở</div>
+                  <div className="font-bold text-blue-700">{d.ActiveTaskCount}</div>
+                </div>
+              </div>
+
+              {isAdmin && d.IsActive && (
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    onClick={() => openEdit(d)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-slate-200 hover:bg-slate-50"
+                  >
+                    <Edit3 className="w-3 h-3" /> Sửa
+                  </button>
+                  <button
+                    onClick={() => deactivateOrMerge(d)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-amber-200 text-amber-700 hover:bg-amber-50"
+                  >
+                    <GitMerge className="w-3 h-3" /> Sáp nhập / Ngưng
+                  </button>
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">{editing ? 'Cập nhật đơn vị' : 'Thêm đơn vị mới'}</h3>
+            {err && <div className="p-2.5 rounded-lg bg-rose-50 text-xs text-rose-700">{err}</div>}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Mã đơn vị duy nhất *</label>
+              <input
+                type="text"
+                required
+                value={form.code}
+                onChange={(e) => setForm({ ...form, code: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                placeholder="VD: KCNTT"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Tên đơn vị *</label>
+              <input
+                type="text"
+                required
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Loại đơn vị</label>
+                <select
+                  value={form.unitType}
+                  onChange={(e) => setForm({ ...form, unitType: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="Ban Giám hiệu">Ban Giám hiệu</option>
+                  <option value="Phòng ban">Phòng ban</option>
+                  <option value="Khoa">Khoa</option>
+                  <option value="Trung tâm">Trung tâm</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Đơn vị cấp trên</label>
+                <select
+                  value={form.parentId}
+                  onChange={(e) => setForm({ ...form, parentId: e.target.value })}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="">-- Cấp trường --</option>
+                  {depts.map((d) => (
+                    <option key={d.DepartmentId} value={d.DepartmentId}>
+                      {d.Name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 text-xs rounded-lg border border-slate-200">
+                Hủy
+              </button>
+              <button type="submit" className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white">
+                Lưu đơn vị
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

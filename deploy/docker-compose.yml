@@ -1,0 +1,23 @@
+services:
+  server:
+    image: node:24-alpine
+    working_dir: /app
+    volumes:
+      - ../server:/app
+    command: npm start
+    env_file:
+      - ../server/.env
+    ports:
+      - "5050:5050"
+    restart: unless-stopped
+
+  web:
+    image: nginx:1.27-alpine
+    volumes:
+      - ../client/dist:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "80:80"
+    depends_on:
+      - server
+    restart: unless-stopped
