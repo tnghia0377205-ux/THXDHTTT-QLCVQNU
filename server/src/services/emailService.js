@@ -91,8 +91,62 @@ async function recordEmailLog({ userId = null, recipientEmail, subject, emailTyp
   }
 }
 
+async function dispatchViaWebhook({ webhookUrl, from, to, subject, text, html }) {
+  const res = await fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    redirect: 'follow',
+    body: JSON.stringify({
+      secret: process.env.MAIL_WEBHOOK_SECRET || '',
+      from,
+      to,
+      subject,
+      text,
+      html,
+    }),
+  });
+  const bodyText = await res.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {}
+  if (!res.ok || (parsed && parsed.ok === false)) {
+    throw new Error(parsed?.error || `HTTP ${res.status}: ${bodyText.slice(0, 160)}`);
+  }
+  return parsed?.messageId || `webhook-${Date.now()}`;
+}
+
 async function dispatchMail({ userId = null, to, subject, text, html, emailType, sentBy = null }) {
   const smtp = await getSmtpConfig();
+  const webhookUrl = String(process.env.MAIL_WEBHOOK_URL || '').trim();
+
+  if (webhookUrl) {
+    try {
+      const messageId = await dispatchViaWebhook({ webhookUrl, from: smtp.from, to, subject, text, html });
+      await recordEmailLog({
+        userId,
+        recipientEmail: to,
+        subject,
+        emailType,
+        status: 'SENT',
+        messageId,
+        sentBy,
+      });
+      return { sent: true, status: 'SENT', messageId, detail: `Đã gửi email tự động (HTTPS Relay) tới ${to}.` };
+    } catch (err) {
+      await recordEmailLog({
+        userId,
+        recipientEmail: to,
+        subject,
+        emailType,
+        status: 'FAILED',
+        errorMessage: err.message,
+        sentBy,
+      });
+      return { sent: false, status: 'FAILED', detail: `Gửi email qua HTTPS Relay thất bại: ${err.message}` };
+    }
+  }
+
   if (!smtp.host || !smtp.user || !smtp.pass) {
     const missing = [!smtp.host && 'SMTP_HOST', !smtp.user && 'SMTP_USER', !smtp.pass && 'SMTP_PASS'].filter(Boolean).join(', ');
     const detail = `Chưa cấu hình đầy đủ ${missing} (tại mục Quản trị hệ thống -> Máy chủ Email SMTP hoặc server/.env) nên chưa gửi được email ra ngoài.`;
@@ -234,6 +288,7 @@ async function sendTestSmtpEmail({ toEmail, sentByUserId }) {
  */
 async function getSmtpStatus() {
   const smtp = await getSmtpConfig();
+  const hasWebhook = Boolean(String(process.env.MAIL_WEBHOOK_URL || '').trim());
   const missingFields = [
     !smtp.host && 'SMTP_HOST',
     !smtp.user && 'SMTP_USER',
@@ -241,9 +296,11 @@ async function getSmtpStatus() {
   ].filter(Boolean);
 
   return {
-    configured: missingFields.length === 0,
+    configured: hasWebhook || missingFields.length === 0,
+    transport: hasWebhook ? 'HTTPS_WEBHOOK' : 'SMTP',
+    hasWebhook,
     hasPassword: Boolean(smtp.pass),
-    missingFields,
+    missingFields: hasWebhook ? [] : missingFields,
     host: smtp.host,
     port: smtp.port,
     secure: smtp.secure,

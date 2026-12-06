@@ -1,58 +1,67 @@
-# Hướng dẫn Triển khai Cloud Miễn phí Trọn đời (Không cần Thẻ / Không cần Tài khoản Sinh viên Microsoft)
+# Hướng dẫn Triển khai Cloud Miễn phí 100% (Render + Neon PostgreSQL + Google Apps Script Mail)
 
-Hệ thống **Công văn số QNU** hỗ trợ **CSDL kép (`mssql` trên Windows local & `postgres` trên Cloud)** thông qua [db.js](../../server/src/config/db.js), [postgresCompat.js](../../server/src/config/postgresCompat.js) và [autoMigrate.js](../../server/src/config/autoMigrate.js).
+Kiến trúc này **KHÔNG cần thẻ ngân hàng**, **KHÔNG cần tài khoản Microsoft Student**, hoạt động trơn tru trên dải IP Việt Nam và **tự động đồng bộ mỗi khi bạn `git push origin main`**:
 
-Mọi chỉnh sửa về sau chỉ cần `git commit` + `git push origin main`: nền tảng Cloud tự động build lại [Dockerfile](../../Dockerfile) và tự động chạy migration mới nhất vào CSDL.
-
----
-
-## Kiến trúc khuyên dùng (Miễn phí 100%, không cần thẻ tín dụng, gửi Gmail SMTP bình thường)
-- **Database Cloud:** **Neon (`neon.tech`)** — PostgreSQL miễn phí trọn đời, đăng nhập 1 chạm bằng GitHub, không đòi thẻ ngân hàng. *(Hoặc Supabase Free / Render Free Postgres).*
-- **Web App Cloud:** **Koyeb (`app.koyeb.com`)** — Miễn phí trọn đời, đăng nhập bằng GitHub, mở cổng SMTP `587` để gửi Gmail bình thường, hỗ trợ Auto-deploy khi `git push`.
+- **Cơ sở dữ liệu:** **Neon (`neon.tech`)** — PostgreSQL miễn phí trọn đời (đăng nhập bằng GitHub).
+- **Web App (Frontend + API):** **Render (`render.com`)** — Miễn phí, hỗ trợ `Dockerfile` + Auto-Deploy từ GitHub.
+- **Gửi Gmail trên Render Free:** **Google Apps Script HTTPS Relay (`MAIL_WEBHOOK_URL`)** — gọi qua HTTPS cổng 443 (vì Render Free chặn cổng SMTP 25/465/587), gửi trực tiếp từ Gmail cá nhân của bạn tới mọi email người nhận.
 
 ---
 
-## Phần 1: Tạo Cơ sở dữ liệu PostgreSQL miễn phí trên Neon (1 phút)
-
-1. Mở [neon.tech](https://neon.tech/) -> bấm **Sign up** -> đăng nhập thẳng bằng **GitHub**.
-2. Tạo Project mới: đặt tên `cong-van-so-qnu` (Region chọn **Singapore (`aws-ap-southeast-1`)** cho nhanh từ Việt Nam).
-3. Ngay màn hình **Connection Details**, bấm **Copy** chuỗi kết nối dạng:  
-   `postgresql://neondb_owner:...@ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`  
-   *(Đây chính là giá trị của biến **`DATABASE_URL`**).*
+## Phần 1: Lấy chuỗi `DATABASE_URL` từ Neon
+*(Chọn Project Region **Singapore**, bấm `Copy connection strings` và chỉ tách phần `postgresql://neondb_owner:...@...sslmode=require&channel_binding=require`).*
 
 ---
 
-## Phần 2: Triển khai Web lên Koyeb & Lấy Link Web công khai
+## Phần 2: Triển khai lên Render (`dashboard.render.com`)
 
-1. Mở [app.koyeb.com](https://app.koyeb.com/) -> đăng nhập bằng **GitHub**.
-2. Bấm **Create Service** -> chọn **GitHub** -> chọn repo `THXDHTTT-QLCVQNU`, nhánh **`main`**.
-3. Mục **Builder**: chọn **`Dockerfile`**.
-4. Mục **Instance**: chọn **`Free`**.
-5. Mục **Environment variables** -> khai báo:
+1. Truy cập [dashboard.render.com](https://dashboard.render.com/) -> **Sign up / Continue with GitHub**.
+2. Bấm **New +** -> chọn **Web Service** -> chọn repo **`THXDHTTT-QLCVQNU`** -> bấm **Connect**.
+3. Điền thông số dịch vụ:
+   - **Name**: `cong-van-so-qnu`
+   - **Region**: **Singapore**
+   - **Branch**: `main`
+   - **Language / Runtime**: **`Docker`** *(Render tự nhận `Dockerfile` ở thư mục gốc)*
+   - **Instance Type**: **`Free`**
+4. Cuộn xuống mục **Environment Variables** -> bấm **Add Environment Variable** và thêm:
    - `NODE_ENV` = `production`
    - `PORT` = `5050`
    - `DB_CLIENT` = `postgres`
    - `DB_AUTO_MIGRATE` = `true`
-   - `DATABASE_URL` = *(dán chuỗi `postgresql://...` vừa copy từ Neon ở Phần 1)*
-   - `JWT_ACCESS_SECRET` = *(chuỗi bí mật >= 32 ký tự)*
-   - `JWT_REFRESH_SECRET` = *(chuỗi bí mật khác >= 32 ký tự)*
-   - `SMTP_HOST` = `smtp.gmail.com`
-   - `SMTP_PORT` = `587`
-   - `SMTP_SECURE` = `false`
-   - `SMTP_USER` = `tnghia0377.205@gmail.com` *(hoặc Gmail đã bật App Password)*
-   - `SMTP_PASS` = `<16-ky-tu-google-app-password>`
-   - `SMTP_FROM` = `Công văn số QNU <tnghia0377.205@gmail.com>`
-6. Mục **Exposed ports**: đặt Port **`5050`**, Protocol **`HTTP`**, Health check path `/api/health`.
-7. Bấm **Deploy** -> đợi **2–4 phút**.
-   - Lần khởi động đầu tiên, hệ thống tự chạy [00_schema_pg.sql](../../database/postgres/00_schema_pg.sql) và nạp sẵn toàn bộ tài khoản/công văn mẫu lên Neon PostgreSQL.
-8. Khi trạng thái chuyển **`Healthy`**, mở link `https://...koyeb.app` và bổ sung biến `APP_PUBLIC_URL` = link đó trên Koyeb -> **Redeploy**.
+   - `DATABASE_URL` = *(dán chuỗi `postgresql://...` từ Neon)*
+   - `JWT_ACCESS_SECRET` = `QNU_Access_Secret_2026_ChangeMe_9f8e7d6c5b4a`
+   - `JWT_REFRESH_SECRET` = `QNU_Refresh_Secret_2026_ChangeMe_1a2b3c4d5e6f`
+   - `MAIL_WEBHOOK_URL` = *(nếu muốn gửi mail trên Render Free — xem Phần 3)*
+   - `MAIL_WEBHOOK_SECRET` = *(chuỗi bí mật tự đặt, VD: `QnuMail2026`)*
+5. Mục **Advanced -> Health Check Path**: nhập `/api/health`.
+6. Bấm **Deploy Web Service** -> đợi 3–5 phút để Render build Docker và tự khởi tạo bảng + dữ liệu mẫu lên Neon.
+7. Khi hiện chữ **Live** với link `https://cong-van-so-qnu-xxxx.onrender.com`, bấm vào link để dùng và thêm biến `APP_PUBLIC_URL` = link đó trên Render.
 
 ---
 
-## Phần 3: Tự động Đồng bộ khi Chỉnh sửa Hệ thống sau này
+## Phần 3: Bật gửi Gmail miễn phí trên Render Free (Google Apps Script - 2 phút)
+*(Bắt buộc dùng HTTPS thay SMTP vì Render Free chặn cổng 587 outbound)*
 
-1. Sửa giao diện (`client/`) hoặc backend (`server/`), chạy kiểm thử ở máy local:
-   `cd server && node scripts/verifyAll.js`
-2. Đẩy lên GitHub:
-   `git add . && git commit -m "..." && git push origin main`
-3. Koyeb tự động kéo bản mới, build lại Frontend + Backend trong 2–4 phút. Nếu có thay đổi cấu trúc bảng CSDL, bổ sung script SQL theo thứ tự vào `database/postgres/` (và `database/` nếu chạy cả SQL Server local) để [autoMigrate.js](../../server/src/config/autoMigrate.js) tự áp dụng.
+1. Mở [script.google.com](https://script.google.com/) bằng đúng Gmail gửi thư của bạn (`tnghia0377.205@gmail.com`) -> bấm **New project**.
+2. Xóa code mẫu và dán đoạn sau:
+```javascript
+function doPost(e) {
+  const data = JSON.parse(e.postData.contents);
+  if (data.secret !== 'QnuMail2026') {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unauthorized' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  MailApp.sendEmail({
+    to: data.to,
+    subject: data.subject,
+    body: data.text || '',
+    htmlBody: data.html || '',
+    name: 'Công văn số QNU'
+  });
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}
+```
+3. Bấm **Deploy -> New deployment -> Select type: Web app**:
+   - **Execute as**: `Me`
+   - **Who has access**: **`Anyone`**
+   - Bấm **Deploy** -> cấp quyền gửi Gmail -> copy URL `https://script.google.com/macros/s/.../exec`.
+4. Dán URL này vào biến **`MAIL_WEBHOOK_URL`** và `QnuMail2026` vào **`MAIL_WEBHOOK_SECRET`** trên Render!
