@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { UserPlus, Edit3, Unlock, KeyRound, History, UserX, UserCheck, Monitor, Copy } from 'lucide-react';
+import { UserPlus, Edit3, Unlock, KeyRound, History, UserX, UserCheck, Monitor, Copy, Mail } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { ROLE_LABELS, RoleBadge } from '../components/StatusBadge';
 
@@ -194,6 +194,34 @@ export default function UsersPage({ searchQuery = '' }) {
     }
   }
 
+  async function resendCredentials(u) {
+    if (!u.Email) {
+      setErr(`Tài khoản ${u.Username} chưa có địa chỉ email.`);
+      return;
+    }
+    if (!window.confirm(`Sinh mật khẩu tạm mới và gửi email thông tin đăng nhập tới ${u.Email}?`)) return;
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch(`/users/${u.UserId}/resend-credentials`, { method: 'POST', body: JSON.stringify({}) });
+      if (res.emailDelivery?.sent) {
+        setMsg(res.message);
+      } else {
+        setErr(res.emailDelivery?.detail || res.message);
+      }
+      if (res.oneTimePassword) {
+        setOneTimeSecret({
+          username: u.Username,
+          email: u.Email,
+          password: res.oneTimePassword,
+          emailDelivery: res.emailDelivery,
+        });
+      }
+    } catch (ex) {
+      setErr(ex.message);
+    }
+  }
+
   async function viewHistory(u) {
     try {
       const res = await apiFetch(`/users/${u.UserId}/history`);
@@ -375,6 +403,9 @@ export default function UsersPage({ searchQuery = '' }) {
                             </button>
                             <button onClick={() => resetPass(u)} title="Đặt lại mật khẩu ngẫu nhiên" className="p-1.5 rounded-md border border-slate-200 hover:bg-amber-50 text-amber-700">
                               <KeyRound className="w-3.5 h-3.5" />
+                            </button>
+                            <button onClick={() => resendCredentials(u)} title="Cấp mật khẩu tạm mới & gửi lại email đăng nhập" className="p-1.5 rounded-md border border-slate-200 hover:bg-blue-50 text-blue-700">
+                              <Mail className="w-3.5 h-3.5" />
                             </button>
                             {isLocked && (
                               <button onClick={() => toggleStatus(u, { unlock: true })} title="Mở khóa" className="p-1.5 rounded-md border border-slate-200 hover:bg-emerald-50 text-emerald-700">

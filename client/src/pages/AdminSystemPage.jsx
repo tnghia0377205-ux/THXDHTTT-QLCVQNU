@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Database, HardDrive, Activity, Settings, ShieldCheck, Save, RefreshCw, Mail, Send } from 'lucide-react';
+import { Database, HardDrive, Activity, Settings, ShieldCheck, Save, RefreshCw, Mail, Send, CheckCircle2, AlertTriangle, Sparkles } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
@@ -36,30 +36,23 @@ export default function AdminSystemPage() {
   const [backups, setBackups] = useState([]);
   const [emailLogs, setEmailLogs] = useState([]);
   const [testEmail, setTestEmail] = useState('');
+  const [smtpStatus, setSmtpStatus] = useState(null);
+  const [smtpForm, setSmtpForm] = useState({
+    host: '',
+    port: '587',
+    secure: false,
+    user: '',
+    pass: '',
+    from: 'Công văn số QNU <no-reply@qnu.edu.vn>',
+  });
+  const [smtpBusy, setSmtpBusy] = useState(false);
   const [editMap, setEditMap] = useState({});
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
   if (user?.roleCode !== 'ADMIN') {
-    async function handleTestEmail(e) {
-    e.preventDefault();
-    setErr('');
-    setMsg('');
-    try {
-      const res = await apiFetch('/admin/test-email', {
-        method: 'POST',
-        body: JSON.stringify({ toEmail: testEmail || user.email }),
-      });
-      setMsg(res.detail);
-      load();
-    } catch (ex) {
-      setErr(ex.message);
-      load();
-    }
-  }
-
-  return (
+    return (
       <div className="p-8 bg-white rounded-xl border border-rose-200 text-sm text-rose-700">
         Chỉ Quản trị viên mới được phép truy cập khu vực quản trị hệ thống.
       </div>
@@ -68,16 +61,28 @@ export default function AdminSystemPage() {
 
   async function load() {
     try {
-      const [h, c, b, e] = await Promise.all([
+      const [h, c, b, e, s] = await Promise.all([
         apiFetch('/admin/system-health'),
         apiFetch('/admin/configs'),
         apiFetch('/admin/backups'),
         apiFetch('/admin/email-logs'),
+        apiFetch('/admin/smtp-config'),
       ]);
       setHealth(h);
       setConfigs(c.configs || []);
       setBackups(b.backups || []);
       setEmailLogs(e.emailLogs || []);
+      if (s?.smtp) {
+        setSmtpStatus(s.smtp);
+        setSmtpForm((prev) => ({
+          host: s.smtp.host || '',
+          port: String(s.smtp.port || 587),
+          secure: Boolean(s.smtp.secure),
+          user: s.smtp.user || '',
+          pass: prev.pass || '',
+          from: s.smtp.from || 'Công văn số QNU <no-reply@qnu.edu.vn>',
+        }));
+      }
       const map = {};
       (c.configs || []).forEach((item) => {
         map[item.ConfigKey] = item.ConfigValue;
@@ -131,6 +136,48 @@ export default function AdminSystemPage() {
       load();
     } catch (ex) {
       setErr(ex.message);
+    }
+  }
+
+  function applyGmailPreset() {
+    setSmtpForm((prev) => ({
+      ...prev,
+      host: 'smtp.gmail.com',
+      port: '587',
+      secure: false,
+      from: prev.user ? `Công văn số QNU <${prev.user}>` : prev.from,
+    }));
+  }
+
+  async function handleSaveSmtp(e) {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    setSmtpBusy(true);
+    try {
+      const res = await apiFetch('/admin/smtp-config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          host: smtpForm.host,
+          port: Number(smtpForm.port || 587),
+          secure: Boolean(smtpForm.secure),
+          user: smtpForm.user,
+          pass: smtpForm.pass,
+          from: smtpForm.from,
+        }),
+      });
+      if (res.status) setSmtpStatus(res.status);
+      setSmtpForm((prev) => ({ ...prev, pass: '' }));
+      if (res.verified) {
+        setMsg(res.detail);
+      } else {
+        setErr(res.detail);
+      }
+      load();
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setSmtpBusy(false);
     }
   }
 
@@ -313,6 +360,139 @@ export default function AdminSystemPage() {
             </div>
           ))}
         </div>
+      </div>
+
+      {/* SMTP Configuration Card */}
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Mail className="w-4 h-4 text-blue-600 shrink-0" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-900">Cấu hình Máy chủ Gửi Email (SMTP / Gmail)</h2>
+                {smtpStatus?.configured ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <CheckCircle2 className="w-3 h-3" /> Đã sẵn sàng gửi mail
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                    <AlertTriangle className="w-3 h-3" />
+                    Thiếu: {smtpStatus?.missingFields?.join(', ') || 'SMTP_HOST, SMTP_USER, SMTP_PASS'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Cấu hình trực tiếp tại đây sẽ áp dụng ngay lập tức và tự động lưu vào <code>server/.env</code> (Mật khẩu SMTP không lưu dưới dạng văn bản thường trong CSDL).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={applyGmailPreset}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> Điền nhanh cấu hình Gmail
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveSmtp} className="p-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Máy chủ SMTP (SMTP_HOST)</label>
+              <input
+                type="text"
+                required
+                value={smtpForm.host}
+                onChange={(e) => setSmtpForm((prev) => ({ ...prev, host: e.target.value }))}
+                placeholder="smtp.gmail.com"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Cổng SMTP (SMTP_PORT)</label>
+              <input
+                type="number"
+                required
+                min={1}
+                max={65535}
+                value={smtpForm.port}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSmtpForm((prev) => ({
+                    ...prev,
+                    port: val,
+                    secure: Number(val) === 465,
+                  }));
+                }}
+                placeholder="587"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-2 text-slate-700 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={smtpForm.secure}
+                  onChange={(e) => setSmtpForm((prev) => ({ ...prev, secure: e.target.checked }))}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                Dùng SSL trực tiếp (Bật cho cổng 465, tắt cho 587 STARTTLS)
+              </label>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tài khoản Email gửi đi (SMTP_USER)</label>
+              <input
+                type="email"
+                required
+                value={smtpForm.user}
+                onChange={(e) => setSmtpForm((prev) => ({ ...prev, user: e.target.value }))}
+                placeholder="congvan.qnu@gmail.com"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Mật khẩu ứng dụng (SMTP_PASS)</label>
+              <input
+                type="password"
+                value={smtpForm.pass}
+                onChange={(e) => setSmtpForm((prev) => ({ ...prev, pass: e.target.value }))}
+                placeholder={
+                  smtpStatus?.hasPassword
+                    ? '•••••••••••• (Đã cấu hình — bỏ trống nếu giữ nguyên)'
+                    : 'Nhập 16 ký tự Google App Password'
+                }
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Hiển thị người gửi (SMTP_FROM)</label>
+              <input
+                type="text"
+                value={smtpForm.from}
+                onChange={(e) => setSmtpForm((prev) => ({ ...prev, from: e.target.value }))}
+                placeholder="Công văn số QNU <email@gmail.com>"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-600 space-y-1">
+            <div className="font-semibold text-slate-800">Hướng dẫn nhanh lấy Mật khẩu ứng dụng Gmail (Google App Password):</div>
+            <div>1. Bật <strong>Xác minh 2 bước (2-Step Verification)</strong> trong Bảo mật tài khoản Google dùng để gửi mail.</div>
+            <div>2. Truy cập <code>myaccount.google.com/apppasswords</code> → tạo mã mới (16 ký tự).</div>
+            <div>3. Bấm <strong>Điền nhanh cấu hình Gmail</strong>, nhập Email + mã 16 ký tự vào ô <strong>Mật khẩu ứng dụng</strong>, rồi nhấn <strong>Lưu &amp; Kiểm tra kết nối SMTP</strong>.</div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={smtpBusy}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" /> {smtpBusy ? 'Đang kiểm tra kết nối SMTP...' : 'Lưu & Kiểm tra kết nối SMTP'}
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Email Logs & SMTP Test */}

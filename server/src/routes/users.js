@@ -442,6 +442,46 @@ router.patch('/:id/status', async (req, res, next) => {
   }
 });
 
+/**
+ * Cấp lại mật khẩu tạm ngẫu nhiên (bắt buộc đổi khi đăng nhập), thu hồi phiên cũ và gửi email thông báo.
+ */
+async function resetPasswordAndSendCredentials({ targetId, tempPass, req, auditAction, auditDetails, forceInitialTemplate = false }) {
+  const uRes = await db.query(
+    `SELECT UserId, StaffCode, Username, FullName, Email, AccountStatus FROM dbo.Users WHERE UserId = @id`,
+    { id: targetId }
+  );
+  const targetUser = uRes.recordset[0];
+  if (!targetUser) return null;
+
+  const hash = await bcrypt.hash(tempPass, 10);
+  await db.query(
+    `UPDATE dbo.Users
+     SET PasswordHash = @hash, MustChangePassword = 1, FailedLoginAttempts = 0, LockedUntil = NULL, AccountStatus = 'PENDING_ACTIVATION', UpdatedAt = SYSDATETIME()
+     WHERE UserId = @id`,
+    { hash, id: targetId }
+  );
+  await db.query(`UPDATE dbo.UserSessions SET IsRevoked = 1 WHERE UserId = @id`, { id: targetId });
+
+  await logAudit({
+    req,
+    action: auditAction,
+    entityType: 'USER',
+    entityId: `#${targetId}`,
+    details: auditDetails(targetUser),
+    severity: 'WARNING',
+  });
+
+  const isReset = forceInitialTemplate ? targetUser.AccountStatus !== 'PENDING_ACTIVATION' : true;
+  const emailDelivery = await sendAccountCredentialsEmail({
+    user: targetUser,
+    rawPassword: tempPass,
+    isReset,
+    sentByUserId: req.user.userId,
+  });
+
+  return { targetUser, emailDelivery };
+}
+
 // POST /api/users/:id/reset-password
 router.post('/:id/reset-password', async (req, res, next) => {
   try {
@@ -450,39 +490,51 @@ router.post('/:id/reset-password', async (req, res, next) => {
     if (tempPass.length < 8) {
       return res.status(400).json({ message: 'Mật khẩu đặt lại tối thiểu 8 ký tự.' });
     }
-    const uRes = await db.query(`SELECT UserId, StaffCode, Username, FullName, Email FROM dbo.Users WHERE UserId = @id`, { id: targetId });
-    const targetUser = uRes.recordset[0];
-    if (!targetUser) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
 
-    const hash = await bcrypt.hash(tempPass, 10);
-    await db.query(
-      `UPDATE dbo.Users
-       SET PasswordHash = @hash, MustChangePassword = 1, FailedLoginAttempts = 0, LockedUntil = NULL, AccountStatus = 'PENDING_ACTIVATION', UpdatedAt = SYSDATETIME()
-       WHERE UserId = @id`,
-      { hash, id: targetId }
-    );
-    await db.query(`UPDATE dbo.UserSessions SET IsRevoked = 1 WHERE UserId = @id`, { id: targetId });
-
-    await logAudit({
+    const result = await resetPasswordAndSendCredentials({
+      targetId,
+      tempPass,
       req,
-      action: 'RESET_PASSWORD',
-      entityType: 'USER',
-      entityId: `#${targetId}`,
-      details: `Đặt lại mật khẩu cho tài khoản ${targetUser.Username} (bắt buộc đổi khi đăng nhập)`,
-      severity: 'WARNING',
+      auditAction: 'RESET_PASSWORD',
+      auditDetails: (u) => `Đặt lại mật khẩu cho tài khoản ${u.Username} (bắt buộc đổi khi đăng nhập)`,
     });
-
-    const emailDelivery = await sendAccountCredentialsEmail({
-      user: targetUser,
-      rawPassword: tempPass,
-      isReset: true,
-      sentByUserId: req.user.userId,
-    });
+    if (!result) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
 
     res.json({
       message: 'Đã đặt lại mật khẩu, thu hồi phiên cũ và xử lý gửi email thông báo.',
       oneTimePassword: tempPass,
-      emailDelivery,
+      emailDelivery: result.emailDelivery,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/users/:id/resend-credentials
+router.post('/:id/resend-credentials', async (req, res, next) => {
+  try {
+    const targetId = Number(req.params.id);
+    const checkRes = await db.query(`SELECT UserId, Email FROM dbo.Users WHERE UserId = @id`, { id: targetId });
+    const existing = checkRes.recordset[0];
+    if (!existing) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    if (!existing.Email) return res.status(400).json({ message: 'Tài khoản này chưa có địa chỉ email.' });
+
+    const tempPass = generateSecureInitialPassword();
+    const result = await resetPasswordAndSendCredentials({
+      targetId,
+      tempPass,
+      req,
+      auditAction: 'SEND_ACCOUNT_EMAIL',
+      auditDetails: (u) => `Cấp lại mật khẩu tạm và gửi email thông tin đăng nhập tới ${u.Email} cho ${u.Username}`,
+      forceInitialTemplate: true,
+    });
+
+    res.json({
+      message: result.emailDelivery?.sent
+        ? `Đã gửi thông tin đăng nhập và mật khẩu tạm mới tới ${result.targetUser.Email}.`
+        : 'Đã cấp mật khẩu tạm mới nhưng chưa gửi được email ra ngoài (kiểm tra cấu hình SMTP).',
+      oneTimePassword: tempPass,
+      emailDelivery: result.emailDelivery,
     });
   } catch (err) {
     next(err);

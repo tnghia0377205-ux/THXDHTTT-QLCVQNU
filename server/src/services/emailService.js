@@ -1,5 +1,58 @@
+const fs = require('fs');
+const path = require('path');
 const nodemailer = require('nodemailer');
 const db = require('../config/db');
+
+const ENV_FILE_PATH = path.resolve(__dirname, '../../.env');
+const SMTP_SYSTEM_KEYS = [
+  { envKey: 'SMTP_HOST', configKey: 'SMTP.HOST', desc: 'Máy chủ SMTP gửi email tự động' },
+  { envKey: 'SMTP_PORT', configKey: 'SMTP.PORT', desc: 'Cổng kết nối SMTP (587 STARTTLS hoặc 465 SSL)' },
+  { envKey: 'SMTP_USER', configKey: 'SMTP.USER', desc: 'Tài khoản email dùng gửi thông báo' },
+  { envKey: 'SMTP_FROM', configKey: 'SMTP.FROM', desc: 'Tên và địa chỉ người gửi hiển thị' },
+];
+
+function createSmtpTransporter(smtp) {
+  return nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    auth: { user: smtp.user, pass: smtp.pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+  });
+}
+
+function formatEnvValue(val) {
+  const s = String(val ?? '').replace(/[\r\n]/g, '').trim();
+  if (!s) return '';
+  if (/[\s#"']/.test(s)) {
+    return `"${s.replace(/"/g, '\\"')}"`;
+  }
+  return s;
+}
+
+/**
+ * Đồng bộ cấu hình SMTP xuống server/.env để giữ trạng thái qua các lần khởi động lại
+ * mà không lưu SMTP_PASS vào bảng SystemConfigs trong SQL Server.
+ */
+function syncSmtpToEnvFile(envPairs) {
+  if (!fs.existsSync(ENV_FILE_PATH)) return;
+  let content = fs.readFileSync(ENV_FILE_PATH, 'utf8');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+
+  for (const [key, rawVal] of Object.entries(envPairs)) {
+    if (rawVal === undefined) continue;
+    const line = `${key}=${formatEnvValue(rawVal)}`;
+    const regex = new RegExp(`^${key}=.*$`, 'm');
+    if (regex.test(content)) {
+      content = content.replace(regex, line);
+    } else {
+      content = `${content.trimEnd()}${eol}${line}${eol}`;
+    }
+  }
+
+  fs.writeFileSync(ENV_FILE_PATH, content, 'utf8');
+}
 
 async function getSmtpConfig() {
   const cfgRes = await db.query(
@@ -41,7 +94,8 @@ async function recordEmailLog({ userId = null, recipientEmail, subject, emailTyp
 async function dispatchMail({ userId = null, to, subject, text, html, emailType, sentBy = null }) {
   const smtp = await getSmtpConfig();
   if (!smtp.host || !smtp.user || !smtp.pass) {
-    const detail = 'Chưa cấu hình đầy đủ SMTP_HOST / SMTP_USER / SMTP_PASS trong server/.env nên chưa gửi được email ra ngoài.';
+    const missing = [!smtp.host && 'SMTP_HOST', !smtp.user && 'SMTP_USER', !smtp.pass && 'SMTP_PASS'].filter(Boolean).join(', ');
+    const detail = `Chưa cấu hình đầy đủ ${missing} (tại mục Quản trị hệ thống -> Máy chủ Email SMTP hoặc server/.env) nên chưa gửi được email ra ngoài.`;
     await recordEmailLog({
       userId,
       recipientEmail: to,
@@ -55,12 +109,7 @@ async function dispatchMail({ userId = null, to, subject, text, html, emailType,
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
-      auth: { user: smtp.user, pass: smtp.pass },
-    });
+    const transporter = createSmtpTransporter(smtp);
 
     const info = await transporter.sendMail({
       from: smtp.from,
@@ -180,7 +229,130 @@ async function sendTestSmtpEmail({ toEmail, sentByUserId }) {
   });
 }
 
+/**
+ * Trả về trạng thái cấu hình SMTP công khai (tuyệt đối không trả mật khẩu SMTP_PASS).
+ */
+async function getSmtpStatus() {
+  const smtp = await getSmtpConfig();
+  const missingFields = [
+    !smtp.host && 'SMTP_HOST',
+    !smtp.user && 'SMTP_USER',
+    !smtp.pass && 'SMTP_PASS',
+  ].filter(Boolean);
+
+  return {
+    configured: missingFields.length === 0,
+    hasPassword: Boolean(smtp.pass),
+    missingFields,
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    user: smtp.user,
+    from: smtp.from,
+  };
+}
+
+function normalizeSmtpPassword(rawPass, host) {
+  const trimmed = String(rawPass || '').trim();
+  if (!trimmed) return '';
+  if (String(host || '').toLowerCase().includes('gmail') && /^[a-z0-9]{4}(\s+[a-z0-9]{4}){3}$/i.test(trimmed)) {
+    return trimmed.replace(/\s+/g, '');
+  }
+  return trimmed;
+}
+
+/**
+ * Cập nhật cấu hình SMTP ngay tại runtime (process.env), ghi server/.env,
+ * đồng bộ các khóa không nhạy cảm vào SystemConfigs và kiểm tra kết nối SMTP.
+ */
+async function updateSmtpConfig({ host, port, secure, user, pass, from, updatedByUserId = null }) {
+  const current = await getSmtpConfig();
+  const nextHost = String(host ?? current.host).trim();
+  const parsedPort = Number(port ?? current.port ?? 587);
+  const nextPort = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 587;
+  const nextSecure = secure !== undefined ? Boolean(secure) : nextPort === 465;
+  const nextUser = String(user ?? current.user).trim();
+  const nextFrom = String(from ?? (nextUser ? `Công văn số QNU <${nextUser}>` : current.from)).trim();
+
+  const hasNewPass = typeof pass === 'string' && pass.trim().length > 0;
+  const nextPass = hasNewPass ? normalizeSmtpPassword(pass, nextHost) : current.pass;
+
+  process.env.SMTP_HOST = nextHost;
+  process.env.SMTP_PORT = String(nextPort);
+  process.env.SMTP_SECURE = nextSecure ? 'true' : 'false';
+  process.env.SMTP_USER = nextUser;
+  process.env.SMTP_FROM = nextFrom;
+  if (hasNewPass) {
+    process.env.SMTP_PASS = nextPass;
+  }
+
+  const envUpdates = {
+    SMTP_HOST: nextHost,
+    SMTP_PORT: String(nextPort),
+    SMTP_SECURE: nextSecure ? 'true' : 'false',
+    SMTP_USER: nextUser,
+    SMTP_FROM: nextFrom,
+  };
+  if (hasNewPass) {
+    envUpdates.SMTP_PASS = nextPass;
+  }
+  syncSmtpToEnvFile(envUpdates);
+
+  const envMap = {
+    SMTP_HOST: nextHost,
+    SMTP_PORT: String(nextPort),
+    SMTP_USER: nextUser,
+    SMTP_FROM: nextFrom,
+  };
+  for (const item of SMTP_SYSTEM_KEYS) {
+    await db.query(
+      `IF EXISTS (SELECT 1 FROM dbo.SystemConfigs WHERE ConfigKey = @k)
+         UPDATE dbo.SystemConfigs SET ConfigValue = @v, UpdatedBy = @u, UpdatedAt = SYSDATETIME() WHERE ConfigKey = @k
+       ELSE
+         INSERT INTO dbo.SystemConfigs (ConfigKey, ConfigValue, ConfigGroup, Description, UpdatedBy)
+         VALUES (@k, @v, N'EMAIL', @d, @u)`,
+      { k: item.configKey, v: envMap[item.envKey], d: item.desc, u: updatedByUserId }
+    );
+  }
+
+  const status = await getSmtpStatus();
+  if (!status.configured) {
+    return {
+      saved: true,
+      verified: false,
+      status,
+      detail: `Đã lưu thông tin máy chủ (${nextHost || 'chưa đặt host'}), nhưng còn thiếu: ${status.missingFields.join(', ')}.`,
+    };
+  }
+
+  try {
+    const transporter = createSmtpTransporter({
+      host: nextHost,
+      port: nextPort,
+      secure: nextSecure,
+      user: nextUser,
+      pass: nextPass,
+    });
+    await transporter.verify();
+    return {
+      saved: true,
+      verified: true,
+      status,
+      detail: 'Đã lưu cấu hình và xác thực kết nối máy chủ SMTP thành công.',
+    };
+  } catch (err) {
+    return {
+      saved: true,
+      verified: false,
+      status,
+      detail: `Đã lưu cấu hình nhưng kiểm tra kết nối SMTP thất bại: ${err.message}`,
+    };
+  }
+}
+
 module.exports = {
+  getSmtpStatus,
+  updateSmtpConfig,
   sendAccountCredentialsEmail,
   sendPasswordRecoveryEmail,
   sendTestSmtpEmail,

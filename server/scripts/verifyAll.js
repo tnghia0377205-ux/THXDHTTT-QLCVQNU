@@ -215,7 +215,27 @@ async function main() {
     assert.strictEqual(flowIn.status, 200);
     assert.strictEqual(flowOut.status, 200);
     assert(flowIn.data.centralHub && flowIn.data.centralHub.Code === 'PHC_TH');
-    console.log('8. Dashboard, Tasks, Archive, AI, PHC_TH CentralHub & FlowSummary OK. ALL TESTS PASSED 100%!');
+    console.log('8. Dashboard, Tasks, Archive, AI, PHC_TH CentralHub & FlowSummary OK');
+
+    // Verify Admin SMTP Config API (ADMIN-only, never leaks pass) & Resend Credentials RBAC
+    const [smtpGetAd, smtpGetCv, smtpPutBad, resendNonAdmin, resendNotFound] = await Promise.all([
+      req('/admin/smtp-config', { headers: { Authorization: `Bearer ${adminTok}` } }),
+      req('/admin/smtp-config', { headers: { Authorization: `Bearer ${cvTok}` } }),
+      req('/admin/smtp-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({ host: '', user: '' }),
+      }),
+      req('/users/999999/resend-credentials', { method: 'POST', headers: { Authorization: `Bearer ${cvTok}` } }),
+      req('/users/999999/resend-credentials', { method: 'POST', headers: { Authorization: `Bearer ${adminTok}` } }),
+    ]);
+    assert.strictEqual(smtpGetAd.status, 200);
+    assert(smtpGetAd.data.smtp && !('pass' in smtpGetAd.data.smtp), 'SMTP_PASS must never be returned by GET');
+    assert.strictEqual(smtpGetCv.status, 403);
+    assert.strictEqual(smtpPutBad.status, 400);
+    assert.strictEqual(resendNonAdmin.status, 403);
+    assert.strictEqual(resendNotFound.status, 404);
+    console.log('9. Admin SMTP config endpoint & Resend Credentials RBAC OK. ALL TESTS PASSED 100%!');
   } finally {
     serverProc.kill();
   }

@@ -7,7 +7,7 @@ const { authenticate } = require('../middleware/auth');
 const { requireRole, requirePermission } = require('../middleware/rbac');
 const { logAudit } = require('../services/auditService');
 const { getStorageDir } = require('../services/fileSecurityService');
-const { sendTestSmtpEmail } = require('../services/emailService');
+const { sendTestSmtpEmail, getSmtpStatus, updateSmtpConfig } = require('../services/emailService');
 
 const router = express.Router();
 router.use(authenticate);
@@ -168,6 +168,57 @@ router.put('/configs/:key', requireRole('ADMIN'), requirePermission('SYSTEM_CONF
       severity: 'WARNING',
     });
     res.json({ message: 'Đã lưu cấu hình hệ thống.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/admin/smtp-config & PUT /api/admin/smtp-config
+router.get('/smtp-config', requireRole('ADMIN'), requirePermission('SYSTEM_CONFIG'), async (_req, res, next) => {
+  try {
+    const status = await getSmtpStatus();
+    res.json({ smtp: status });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/smtp-config', requireRole('ADMIN'), requirePermission('SYSTEM_CONFIG'), async (req, res, next) => {
+  try {
+    const host = String(req.body?.host || '').trim();
+    const user = String(req.body?.user || '').trim();
+    const port = Number(req.body?.port || 587);
+    const secure = req.body?.secure !== undefined ? Boolean(req.body.secure) : port === 465;
+    const from = String(req.body?.from || '').trim();
+    const pass = typeof req.body?.pass === 'string' ? req.body.pass : '';
+
+    if (!host || !user) {
+      return res.status(400).json({ message: 'Vui lòng nhập đầy đủ Máy chủ SMTP (SMTP_HOST) và Tài khoản gửi (SMTP_USER).' });
+    }
+    if (!Number.isFinite(port) || port < 1 || port > 65535) {
+      return res.status(400).json({ message: 'Cổng SMTP không hợp lệ (1 - 65535).' });
+    }
+
+    const result = await updateSmtpConfig({
+      host,
+      port,
+      secure,
+      user,
+      pass,
+      from,
+      updatedByUserId: req.user.userId,
+    });
+
+    await logAudit({
+      req,
+      action: 'UPDATE_SMTP_CONFIG',
+      entityType: 'SYSTEM_CONFIG',
+      entityId: 'SMTP',
+      details: `Cập nhật cấu hình SMTP (${host}:${port}, user=${user}, verified=${result.verified}, pass=${pass ? '[REDACTED]' : 'UNCHANGED'})`,
+      severity: 'INFO',
+    });
+
+    res.json(result);
   } catch (err) {
     next(err);
   }
