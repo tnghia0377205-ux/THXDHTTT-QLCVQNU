@@ -57,7 +57,9 @@ function sha256File(filePath) {
 }
 
 function getStorageDir() {
-  const dir = path.join(__dirname, '..', '..', 'storage', 'attachments');
+  const dir = process.env.STORAGE_DIR
+    ? path.resolve(process.env.STORAGE_DIR)
+    : path.join(__dirname, '..', '..', 'storage', 'attachments');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }

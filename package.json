@@ -1,0 +1,16 @@
+{
+  "name": "cong-van-so-qnu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hệ thống quản lý Công văn số QNU - Trường Đại học Quy Nhơn",
+  "scripts": {
+    "build": "npm install --prefix client && npm run build --prefix client && npm install --prefix server --omit=dev",
+    "start": "node server/src/index.js",
+    "migrate": "node server/src/config/autoMigrate.js",
+    "seed": "node server/src/config/initDb.js",
+    "verify": "node server/scripts/verifyAll.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

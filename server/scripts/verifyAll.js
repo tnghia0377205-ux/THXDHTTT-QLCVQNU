@@ -43,7 +43,13 @@ async function main() {
 
   try {
     const health = await waitForHealth();
-    console.log('1. Health OK:', health.db);
+    const spaRes = await fetch('http://localhost:5056/');
+    assert.strictEqual(spaRes.status, 200);
+    const spaHtml = await spaRes.text();
+    assert(spaHtml.includes('<!doctype html>') || spaHtml.includes('<html'), 'Unified Express SPA serving failed');
+    const api404 = await req('/nonexistent-endpoint-check');
+    assert.strictEqual(api404.status, 404);
+    console.log('1. Health + Unified SPA + API 404 OK:', health.db);
 
     const [adminTok, vtTok, ldTok, cvTok, mustChangeTok] = await Promise.all([
       login('admin', 'Admin@QNU2026'),

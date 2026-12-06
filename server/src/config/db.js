@@ -3,28 +3,44 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 const mssql = require('mssql');
 
-const AUTH_MODE = (process.env.DB_AUTH_MODE || 'windows').toLowerCase();
+const RAW_AUTH_MODE = (process.env.DB_AUTH_MODE || 'windows').toLowerCase();
+const AUTH_MODE = RAW_AUTH_MODE === 'windows' && process.platform !== 'win32' ? 'sql' : RAW_AUTH_MODE;
 const DB_SERVER = process.env.DB_SERVER || 'localhost';
 const DB_NAME = process.env.DB_NAME || 'CongVanSoQNU';
 const DB_PORT = Number(process.env.DB_PORT || 1433);
+const DB_ENCRYPT =
+  process.env.DB_ENCRYPT !== undefined
+    ? String(process.env.DB_ENCRYPT).toLowerCase() === 'true'
+    : DB_SERVER.toLowerCase().includes('.database.windows.net');
+const DB_TRUST_CERT =
+  process.env.DB_TRUST_CERT !== undefined
+    ? String(process.env.DB_TRUST_CERT).toLowerCase() === 'true'
+    : !DB_SERVER.toLowerCase().includes('.database.windows.net');
 
 let mssqlPoolPromise = null;
 
 function getMssqlPool() {
   if (!mssqlPoolPromise) {
-    const config = {
-      server: DB_SERVER,
-      port: DB_PORT,
-      database: DB_NAME,
-      user: process.env.DB_USER,
-      password: process.env.DB_PASSWORD,
-      pool: { max: 15, min: 2, idleTimeoutMillis: 30000 },
-      options: {
-        encrypt: false,
-        trustServerCertificate: true,
-      },
-    };
-    mssqlPoolPromise = new mssql.ConnectionPool(config).connect();
+    const config = process.env.DB_CONNECTION_STRING
+      ? process.env.DB_CONNECTION_STRING
+      : {
+          server: DB_SERVER,
+          port: DB_PORT,
+          database: DB_NAME,
+          user: process.env.DB_USER,
+          password: process.env.DB_PASSWORD,
+          connectionTimeout: 30000,
+          requestTimeout: 30000,
+          pool: { max: 15, min: 1, idleTimeoutMillis: 30000 },
+          options: {
+            encrypt: DB_ENCRYPT,
+            trustServerCertificate: DB_TRUST_CERT,
+          },
+        };
+    mssqlPoolPromise = new mssql.ConnectionPool(config).connect().catch((err) => {
+      mssqlPoolPromise = null;
+      throw err;
+    });
   }
   return mssqlPoolPromise;
 }

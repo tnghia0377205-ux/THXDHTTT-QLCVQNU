@@ -1,0 +1,11 @@
+.git
+.gitignore
+node_modules
+client/node_modules
+client/dist
+server/node_modules
+server/.env
+server/storage
+server/backups
+*.bak
+*.log

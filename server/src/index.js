@@ -1,10 +1,13 @@
 require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 
 const db = require('./config/db');
+const { bootstrapWithRetry } = require('./config/autoMigrate');
 const requestContext = require('./middleware/requestContext');
 const errorHandler = require('./middleware/errorHandler');
 const { scanDeadlineReminders } = require('./services/notificationService');
@@ -35,23 +38,41 @@ app.use(
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com'],
         imgSrc: ["'self'", 'data:', 'blob:'],
+        frameSrc: ["'self'", 'blob:', 'data:'],
+        objectSrc: ["'self'", 'blob:'],
         connectSrc: ["'self'"],
       },
     },
   })
 );
 
-const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
-  .split(',')
-  .map((s) => s.trim());
+const configuredOrigins = new Set(
+  [
+    process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+    process.env.APP_PUBLIC_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    process.env.KOYEB_PUBLIC_DOMAIN ? `https://${process.env.KOYEB_PUBLIC_DOMAIN}` : null,
+  ]
+    .filter(Boolean)
+    .flatMap((v) => String(v).split(','))
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
 
 app.use(
-  cors({
-    origin: (origin, cb) => {
-      if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-      return cb(new Error('Origin not allowed by CORS policy'));
-    },
-    credentials: true,
+  cors((req, cb) => {
+    const origin = req.header('Origin');
+    if (!origin || configuredOrigins.has(origin)) {
+      return cb(null, { origin: true, credentials: true });
+    }
+    try {
+      const originHost = new URL(origin).host;
+      const reqHost = req.header('X-Forwarded-Host') || req.header('Host');
+      if (reqHost && originHost === reqHost) {
+        return cb(null, { origin: true, credentials: true });
+      }
+    } catch {}
+    return cb(new Error('Origin not allowed by CORS policy'));
   })
 );
 
@@ -89,11 +110,39 @@ app.use('/api/audit-logs', auditLogRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/admin', adminOpsRoutes);
 
+app.use('/api/*', (_req, res) => {
+  res.status(404).json({ message: 'Không tìm thấy endpoint API yêu cầu.' });
+});
+
+const clientDistDir = path.resolve(__dirname, '../../client/dist');
+if (fs.existsSync(path.join(clientDistDir, 'index.html'))) {
+  app.use(express.static(clientDistDir, { index: false }));
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(clientDistDir, 'index.html'));
+  });
+}
+
 app.use(errorHandler);
 
-app.listen(PORT, () => {
-  console.log(`[Công văn số QNU API] Đang chạy tại http://localhost:${PORT} (DB Mode: ${db.AUTH_MODE})`);
-  // Quét nhắc hạn nhiệm vụ định kỳ mỗi 30 phút
-  setTimeout(() => scanDeadlineReminders(), 5000);
-  setInterval(() => scanDeadlineReminders(), 30 * 60 * 1000);
-});
+async function startServer() {
+  const shouldAutoMigrate =
+    String(process.env.DB_AUTO_MIGRATE || '').toLowerCase() === 'true' ||
+    (db.AUTH_MODE === 'sql' && String(process.env.DB_AUTO_MIGRATE || '').toLowerCase() !== 'false');
+
+  if (shouldAutoMigrate) {
+    try {
+      await bootstrapWithRetry();
+    } catch (err) {
+      console.error('[Startup] Lỗi AutoMigrate (vẫn khởi động HTTP server để xem /api/health):', err.message);
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Công văn số QNU API] Đang chạy tại http://0.0.0.0:${PORT} (DB Mode: ${db.AUTH_MODE})`);
+    // Quét nhắc hạn nhiệm vụ định kỳ mỗi 30 phút
+    setTimeout(() => scanDeadlineReminders(), 5000);
+    setInterval(() => scanDeadlineReminders(), 30 * 60 * 1000);
+  });
+}
+
+startServer();
