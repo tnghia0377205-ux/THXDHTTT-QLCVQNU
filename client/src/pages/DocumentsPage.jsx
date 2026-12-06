@@ -1,9 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Download, Paperclip, Trash2, Eye, RotateCcw } from 'lucide-react';
+import { Plus, Download, Paperclip, Trash2, Eye, RotateCcw, ArrowRight, Building2 } from 'lucide-react';
 import { apiFetch, downloadSecureFile } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { ConfidentialityBadge, DOC_STATUS_LABELS, DocStatusBadge, UrgencyBadge } from '../components/StatusBadge';
 import DocumentFormModal from '../components/DocumentFormModal';
+
+const INCOMING_PIPELINE = [
+  { code: 'CHO_TIEP_NHAN', title: 'Tiếp nhận', actor: 'Văn thư' },
+  { code: 'DA_TIEP_NHAN', title: 'Vào sổ đến', actor: 'Văn thư' },
+  { code: 'CHO_PHAN_CONG', title: 'Trình Lãnh đạo', actor: 'Văn thư → LĐ' },
+  { code: 'DANG_XU_LY', title: 'Đang xử lý', actor: 'Chuyên viên' },
+  { code: 'CHO_XAC_NHAN', title: 'Duyệt kết quả', actor: 'Lãnh đạo' },
+  { code: 'DA_HOAN_THANH', title: 'Hoàn thành', actor: 'Lãnh đạo' },
+  { code: 'LUU_TRU', title: 'Lưu trữ', actor: 'Văn thư' },
+];
+
+const OUTGOING_PIPELINE = [
+  { code: 'DU_THAO', title: 'Soạn dự thảo', actor: 'Chuyên viên' },
+  { code: 'CHO_PHE_DUYET', title: 'Chờ phê duyệt', actor: 'Lãnh đạo' },
+  { code: 'DA_PHE_DUYET', title: 'Đã phê duyệt', actor: 'Lãnh đạo' },
+  { code: 'DA_KY', title: 'Đã ký số', actor: 'Lãnh đạo' },
+  { code: 'DA_PHAT_HANH', title: 'Cấp số & Phát hành', actor: 'Văn thư' },
+  { code: 'LUU_TRU', title: 'Lưu trữ', actor: 'Văn thư' },
+];
 
 const INCOMING_STATUSES = [
   'CHO_TIEP_NHAN',
@@ -33,6 +52,7 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
   const { user } = useAuth();
   const [docs, setDocs] = useState([]);
   const [departments, setDepartments] = useState([]);
+  const [flowSummary, setFlowSummary] = useState({ statusCounts: {}, centralHub: null });
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
@@ -49,6 +69,14 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
     setPage(1);
   }, [searchQuery, direction]);
 
+  useEffect(() => {
+    setStatus('');
+    setUrgency('');
+    setConfidentiality('');
+    setFromDate('');
+    setToDate('');
+  }, [direction]);
+
   async function load() {
     setLoading(true);
     try {
@@ -64,10 +92,15 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
       if (fromDate) qs.set('fromDate', fromDate);
       if (toDate) qs.set('toDate', toDate);
 
-      const [res, deptRes] = await Promise.all([apiFetch(`/documents?${qs.toString()}`), apiFetch('/departments')]);
+      const [res, deptRes, flowRes] = await Promise.all([
+        apiFetch(`/documents?${qs.toString()}`),
+        apiFetch('/departments'),
+        apiFetch(`/documents/flow-summary?direction=${direction}`),
+      ]);
       setDocs(res.documents || []);
       setTotal(res.total || 0);
       setDepartments(deptRes.departments || []);
+      setFlowSummary(flowRes || { statusCounts: {}, centralHub: null });
     } catch {}
     setLoading(false);
   }
@@ -86,21 +119,29 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
     }
   }
 
-  // Ma trận phân quyền chuẩn: chỉ Văn thư đăng ký văn bản đến; Chuyên viên/Văn thư soạn dự thảo văn bản đi
   const canCreate = direction === 'INCOMING' ? user?.roleCode === 'VAN_THU' : ['CHUYEN_VIEN', 'VAN_THU'].includes(user?.roleCode);
   const statuses = direction === 'INCOMING' ? INCOMING_STATUSES : OUTGOING_STATUSES;
+  const pipeline = direction === 'INCOMING' ? INCOMING_PIPELINE : OUTGOING_PIPELINE;
+  const counts = flowSummary.statusCounts || {};
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            {direction === 'INCOMING' ? 'Quản lý Văn bản đến' : 'Quản lý Văn bản đi'}
+            {direction === 'INCOMING' ? 'Luồng xử lý Văn bản đến' : 'Luồng xử lý Văn bản đi'}
           </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            {direction === 'INCOMING'
-              ? 'Tiếp nhận, vào sổ đến, trình lãnh đạo phân công và theo dõi tiến độ xử lý'
-              : 'Soạn thảo dự thảo, trình phê duyệt, ký số và cấp số phát hành điện tử'}
+          <p className="text-sm text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+            <span>
+              {direction === 'INCOMING'
+                ? 'Văn thư tiếp nhận → Vào sổ đến → Lãnh đạo phân công → Chuyên viên xử lý → Duyệt kết quả → Lưu trữ'
+                : 'Chuyên viên soạn dự thảo → Lãnh đạo phê duyệt & ký số → Văn thư cấp số & phát hành → Lưu trữ'}
+            </span>
+            {flowSummary.centralHub && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-xs font-medium">
+                <Building2 className="w-3 h-3" /> Đầu mối: {flowSummary.centralHub.Name}
+              </span>
+            )}
           </p>
         </div>
 
@@ -132,7 +173,95 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
         </div>
       </div>
 
-      {/* Filters (sử dụng chung thanh tìm kiếm trên Header) */}
+      {/* Interactive Workflow Pipeline */}
+      <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs space-y-2.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-bold text-slate-700 uppercase tracking-wider">
+            Sơ đồ luồng {direction === 'INCOMING' ? 'văn bản đến' : 'văn bản đi'} (chọn từng bước để lọc nhanh)
+          </span>
+          {(direction === 'INCOMING' ? counts.YEU_CAU_XU_LY_LAI : counts.YEU_CAU_CHINH_SUA || counts.THU_HOI) ? (
+            <div className="flex items-center gap-2">
+              {direction === 'INCOMING' && counts.YEU_CAU_XU_LY_LAI > 0 && (
+                <button
+                  onClick={() => setStatus(status === 'YEU_CAU_XU_LY_LAI' ? '' : 'YEU_CAU_XU_LY_LAI')}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    status === 'YEU_CAU_XU_LY_LAI'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  Yêu cầu xử lý lại ({counts.YEU_CAU_XU_LY_LAI})
+                </button>
+              )}
+              {direction === 'OUTGOING' && counts.YEU_CAU_CHINH_SUA > 0 && (
+                <button
+                  onClick={() => setStatus(status === 'YEU_CAU_CHINH_SUA' ? '' : 'YEU_CAU_CHINH_SUA')}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    status === 'YEU_CAU_CHINH_SUA'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  Yêu cầu chỉnh sửa ({counts.YEU_CAU_CHINH_SUA})
+                </button>
+              )}
+              {direction === 'OUTGOING' && counts.THU_HOI > 0 && (
+                <button
+                  onClick={() => setStatus(status === 'THU_HOI' ? '' : 'THU_HOI')}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    status === 'THU_HOI' ? 'bg-rose-600 text-white border-rose-600' : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  Đã thu hồi ({counts.THU_HOI})
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {pipeline.map((step, idx) => {
+            const active = status === step.code;
+            const cnt = counts[step.code] || 0;
+            return (
+              <React.Fragment key={step.code}>
+                <button
+                  onClick={() => {
+                    setStatus(active ? '' : step.code);
+                    setPage(1);
+                  }}
+                  className={`min-w-[130px] flex-1 text-left p-2.5 rounded-lg border transition-all ${
+                    active
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                      : 'bg-slate-50/70 border-slate-200 hover:border-blue-300 hover:bg-blue-50/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className={`text-[11px] font-bold ${active ? 'text-blue-100' : 'text-slate-400'}`}>
+                      Bước {idx + 1}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                        active ? 'bg-white text-blue-700' : 'bg-white text-slate-800 border border-slate-200'
+                      }`}
+                    >
+                      {cnt}
+                    </span>
+                  </div>
+                  <div className={`text-xs font-bold mt-1 truncate ${active ? 'text-white' : 'text-slate-900'}`}>
+                    {step.title}
+                  </div>
+                  <div className={`text-[11px] truncate ${active ? 'text-blue-100' : 'text-slate-500'}`}>
+                    {step.actor}
+                  </div>
+                </button>
+                {idx < pipeline.length - 1 && <ArrowRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Filters */}
       <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs flex flex-wrap items-center gap-3">
         <select
           value={status}
@@ -221,11 +350,15 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-600">
               <tr>
-                <th className="py-3 px-4 font-semibold">Số hiệu / Số đến</th>
+                <th className="py-3 px-4 font-semibold">
+                  {direction === 'INCOMING' ? 'Số đến / Số hiệu gốc' : 'Số hiệu văn bản'}
+                </th>
                 <th className="py-3 px-4 font-semibold">Trích yếu nội dung</th>
-                <th className="py-3 px-4 font-semibold">Cơ quan / Đơn vị</th>
+                <th className="py-3 px-4 font-semibold">
+                  {direction === 'INCOMING' ? 'Cơ quan gửi → Đơn vị xử lý' : 'Đơn vị soạn thảo → Người ký'}
+                </th>
                 <th className="py-3 px-4 font-semibold">Độ khẩn & Mật</th>
-                <th className="py-3 px-4 font-semibold">Trạng thái</th>
+                <th className="py-3 px-4 font-semibold">Trạng thái luồng</th>
                 <th className="py-3 px-4 font-semibold text-right">Thao tác</th>
               </tr>
             </thead>
@@ -247,10 +380,12 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
                   <tr key={doc.DocumentId} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <div className="font-bold text-blue-700">
-                        {doc.DocumentNumber || doc.IncomingNumber || `#${doc.DocumentId}`}
+                        {direction === 'INCOMING'
+                          ? doc.IncomingNumber || doc.DocumentNumber || `#${doc.DocumentId}`
+                          : doc.DocumentNumber || `Dự thảo #${doc.DocumentId}`}
                       </div>
-                      {doc.IncomingNumber && doc.DocumentNumber && (
-                        <div className="text-[11px] text-slate-400">{doc.IncomingNumber}</div>
+                      {direction === 'INCOMING' && doc.DocumentNumber && (
+                        <div className="text-[11px] text-slate-400">{doc.DocumentNumber}</div>
                       )}
                     </td>
                     <td className="py-3.5 px-4 max-w-md">
@@ -271,8 +406,21 @@ export default function DocumentsPage({ direction, searchQuery = '', onClearSear
                       </div>
                     </td>
                     <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-800">{doc.IssuingOrg || '—'}</div>
-                      <div className="text-[11px] text-slate-400">{doc.AssignedUnitName || doc.DepartmentName || '—'}</div>
+                      {direction === 'INCOMING' ? (
+                        <>
+                          <div className="font-medium text-slate-800">{doc.IssuingOrg || '—'}</div>
+                          <div className="text-[11px] text-slate-500">
+                            → {doc.AssignedUnitName || doc.DepartmentName || 'Phòng Hành chính - Tổng hợp'}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-medium text-slate-800">{doc.DepartmentName || 'Phòng Hành chính - Tổng hợp'}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Người ký: {doc.SignerName || 'Chờ ký số'}
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap space-x-1">
                       <UrgencyBadge urgency={doc.Urgency} />

@@ -7,6 +7,7 @@ const { authenticate } = require('../middleware/auth');
 const { requireRole, requirePermission } = require('../middleware/rbac');
 const { logAudit } = require('../services/auditService');
 const { getStorageDir } = require('../services/fileSecurityService');
+const { sendTestSmtpEmail } = require('../services/emailService');
 
 const router = express.Router();
 router.use(authenticate);
@@ -150,7 +151,9 @@ router.put('/configs/:key', requireRole('ADMIN'), requirePermission('SYSTEM_CONF
   try {
     const key = req.params.key;
     const value = String(req.body?.configValue ?? '').trim();
-    if (!value) return res.status(400).json({ message: 'Giá trị cấu hình không được rỗng.' });
+    if (!value && !key.startsWith('SMTP.')) {
+      return res.status(400).json({ message: 'Giá trị cấu hình không được rỗng.' });
+    }
 
     await db.query(
       `UPDATE dbo.SystemConfigs SET ConfigValue = @val, UpdatedBy = @by, UpdatedAt = SYSDATETIME() WHERE ConfigKey = @key`,
@@ -165,6 +168,32 @@ router.put('/configs/:key', requireRole('ADMIN'), requirePermission('SYSTEM_CONF
       severity: 'WARNING',
     });
     res.json({ message: 'Đã lưu cấu hình hệ thống.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/admin/email-logs & POST /api/admin/test-email
+router.get('/email-logs', requireRole('ADMIN'), async (_req, res, next) => {
+  try {
+    const r = await db.query(
+      `SELECT TOP 50 e.*, u.Username, u.FullName
+       FROM dbo.EmailLogs e
+       LEFT JOIN dbo.Users u ON u.UserId = e.UserId
+       ORDER BY e.CreatedAt DESC`
+    );
+    res.json({ emailLogs: r.recordset });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/test-email', requireRole('ADMIN'), async (req, res, next) => {
+  try {
+    const toEmail = String(req.body?.toEmail || req.user.email || '').trim();
+    if (!toEmail) return res.status(400).json({ message: 'Vui lòng nhập địa chỉ email nhận kiểm thử.' });
+    const result = await sendTestSmtpEmail({ toEmail, sentByUserId: req.user.userId });
+    res.status(result.sent ? 200 : 400).json(result);
   } catch (err) {
     next(err);
   }

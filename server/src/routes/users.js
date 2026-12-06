@@ -8,6 +8,7 @@ const { authenticate } = require('../middleware/auth');
 const { requireRole, requirePermission } = require('../middleware/rbac');
 const { validateBody } = require('../middleware/validate');
 const { logAudit } = require('../services/auditService');
+const { sendAccountCredentialsEmail } = require('../services/emailService');
 
 const router = express.Router();
 
@@ -250,10 +251,28 @@ router.post('/', validateBody(createUserSchema), async (req, res, next) => {
       afterData: created,
     });
 
+    const emailDelivery = await sendAccountCredentialsEmail({
+      user: created,
+      rawPassword: generatedPassword,
+      isReset: false,
+      sentByUserId: req.user.userId,
+    });
+
+    await logAudit({
+      req,
+      action: 'SEND_ACCOUNT_EMAIL',
+      entityType: 'USER',
+      entityId: `#${created.UserId}`,
+      details: `Gửi email thông tin tài khoản tới ${created.Email}: ${emailDelivery.status}`,
+      result: emailDelivery.sent ? 'SUCCESS' : 'FAILED',
+      severity: emailDelivery.sent ? 'INFO' : 'WARNING',
+    });
+
     res.status(201).json({
-      message: `Cấp tài khoản thành công. Username: ${created.Username}. Cán bộ bắt buộc đổi mật khẩu khi đăng nhập lần đầu.`,
+      message: `Cấp tài khoản thành công. Username: ${created.Username}. Bắt buộc đổi mật khẩu khi đăng nhập lần đầu.`,
       user: created,
       oneTimeInitialPassword: generatedPassword,
+      emailDelivery,
     });
   } catch (err) {
     next(err);
@@ -431,8 +450,9 @@ router.post('/:id/reset-password', async (req, res, next) => {
     if (tempPass.length < 8) {
       return res.status(400).json({ message: 'Mật khẩu đặt lại tối thiểu 8 ký tự.' });
     }
-    const uRes = await db.query(`SELECT Username FROM dbo.Users WHERE UserId = @id`, { id: targetId });
-    if (!uRes.recordset[0]) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    const uRes = await db.query(`SELECT UserId, StaffCode, Username, FullName, Email FROM dbo.Users WHERE UserId = @id`, { id: targetId });
+    const targetUser = uRes.recordset[0];
+    if (!targetUser) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
 
     const hash = await bcrypt.hash(tempPass, 10);
     await db.query(
@@ -448,11 +468,22 @@ router.post('/:id/reset-password', async (req, res, next) => {
       action: 'RESET_PASSWORD',
       entityType: 'USER',
       entityId: `#${targetId}`,
-      details: `Đặt lại mật khẩu cho tài khoản ${uRes.recordset[0].Username} (bắt buộc đổi khi đăng nhập)`,
+      details: `Đặt lại mật khẩu cho tài khoản ${targetUser.Username} (bắt buộc đổi khi đăng nhập)`,
       severity: 'WARNING',
     });
 
-    res.json({ message: 'Đã đặt lại mật khẩu và thu hồi toàn bộ phiên cũ.', oneTimePassword: tempPass });
+    const emailDelivery = await sendAccountCredentialsEmail({
+      user: targetUser,
+      rawPassword: tempPass,
+      isReset: true,
+      sentByUserId: req.user.userId,
+    });
+
+    res.json({
+      message: 'Đã đặt lại mật khẩu, thu hồi phiên cũ và xử lý gửi email thông báo.',
+      oneTimePassword: tempPass,
+      emailDelivery,
+    });
   } catch (err) {
     next(err);
   }

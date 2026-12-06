@@ -147,7 +147,12 @@ export default function UsersPage({ searchQuery = '' }) {
         });
         setMsg(res.message);
         if (res.oneTimeInitialPassword) {
-          setOneTimeSecret({ username: res.user.Username, password: res.oneTimeInitialPassword });
+          setOneTimeSecret({
+            username: res.user.Username,
+            email: res.user.Email,
+            password: res.oneTimeInitialPassword,
+            emailDelivery: res.emailDelivery,
+          });
         }
       }
       setShowModal(false);
@@ -177,7 +182,12 @@ export default function UsersPage({ searchQuery = '' }) {
       const res = await apiFetch(`/users/${u.UserId}/reset-password`, { method: 'POST', body: JSON.stringify({}) });
       setMsg(res.message);
       if (res.oneTimePassword) {
-        setOneTimeSecret({ username: u.Username, password: res.oneTimePassword });
+        setOneTimeSecret({
+          username: u.Username,
+          email: u.Email,
+          password: res.oneTimePassword,
+          emailDelivery: res.emailDelivery,
+        });
       }
     } catch (ex) {
       setErr(ex.message);
@@ -239,25 +249,36 @@ export default function UsersPage({ searchQuery = '' }) {
       {msg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">{msg}</div>}
 
       {oneTimeSecret && (
-        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-3">
-          <div className="text-xs text-amber-950">
-            <strong>Mật khẩu khởi tạo dùng một lần cho [{oneTimeSecret.username}]:</strong>{' '}
-            <code className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono font-bold select-all">
-              {oneTimeSecret.password}
-            </code>{' '}
-            (Hệ thống bắt buộc cán bộ đổi mật khẩu ngay ở lần đăng nhập đầu tiên).
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs text-amber-950">
+              <strong>Thông tin tài khoản cấp tự động [{oneTimeSecret.username}]:</strong> Mật khẩu tạm{' '}
+              <code className="px-2 py-0.5 rounded bg-white border border-amber-300 font-mono font-bold select-all">
+                {oneTimeSecret.password}
+              </code>{' '}
+              (Bắt buộc đổi mật khẩu ở lần đăng nhập đầu tiên).
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => navigator.clipboard?.writeText(oneTimeSecret.password)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded bg-white border border-amber-300"
+              >
+                <Copy className="w-3 h-3" /> Chép
+              </button>
+              <button onClick={() => setOneTimeSecret(null)} className="text-xs font-semibold text-amber-800">
+                Đóng
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => navigator.clipboard?.writeText(oneTimeSecret.password)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded bg-white border border-amber-300"
+          {oneTimeSecret.emailDelivery && (
+            <div
+              className={`text-xs font-medium ${
+                oneTimeSecret.emailDelivery.sent ? 'text-emerald-800' : 'text-rose-700'
+              }`}
             >
-              <Copy className="w-3 h-3" /> Chép
-            </button>
-            <button onClick={() => setOneTimeSecret(null)} className="text-xs font-semibold text-amber-800">
-              Đóng
-            </button>
-          </div>
+              Trạng thái gửi email tới {oneTimeSecret.email}: {oneTimeSecret.emailDelivery.detail}
+            </div>
+          )}
         </div>
       )}
 

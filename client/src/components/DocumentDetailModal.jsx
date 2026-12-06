@@ -224,6 +224,27 @@ export default function DocumentDetailModal({ docId, onClose, onUpdated, onEdit 
   );
   const canAssign = user?.roleCode === 'LANH_DAO' || (user?.permissions || []).includes('DOC_ASSIGN');
 
+  const flowSteps =
+    doc?.Direction === 'INCOMING'
+      ? [
+          { code: 'CHO_TIEP_NHAN', label: 'Tiếp nhận' },
+          { code: 'DA_TIEP_NHAN', label: 'Vào sổ đến' },
+          { code: 'CHO_PHAN_CONG', label: 'Trình Lãnh đạo' },
+          { code: 'DANG_XU_LY', label: 'Xử lý' },
+          { code: 'CHO_XAC_NHAN', label: 'Duyệt kết quả' },
+          { code: 'DA_HOAN_THANH', label: 'Hoàn thành' },
+          { code: 'LUU_TRU', label: 'Lưu trữ' },
+        ]
+      : [
+          { code: 'DU_THAO', label: 'Dự thảo' },
+          { code: 'CHO_PHE_DUYET', label: 'Chờ duyệt' },
+          { code: 'DA_PHE_DUYET', label: 'Đã duyệt' },
+          { code: 'DA_KY', label: 'Đã ký số' },
+          { code: 'DA_PHAT_HANH', label: 'Phát hành' },
+          { code: 'LUU_TRU', label: 'Lưu trữ' },
+        ];
+  const currentStepIdx = flowSteps.findIndex((s) => s.code === doc?.Status);
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -279,6 +300,33 @@ export default function DocumentDetailModal({ docId, onClose, onUpdated, onEdit 
           ) : (
             doc && (
               <>
+                {/* Visual Flow Stepper */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-bold text-slate-500 uppercase mb-2">
+                    Tiến trình luồng {doc.Direction === 'INCOMING' ? 'Văn bản đến' : 'Văn bản đi'}
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {flowSteps.map((st, idx) => {
+                      const passed = currentStepIdx >= 0 && idx < currentStepIdx;
+                      const current = st.code === doc.Status;
+                      return (
+                        <div
+                          key={st.code}
+                          className={`flex-1 min-w-[92px] px-2.5 py-1.5 rounded-lg border text-center text-[11px] font-semibold ${
+                            current
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : passed
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-white text-slate-400 border-slate-200'
+                          }`}
+                        >
+                          {idx + 1}. {st.label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
                   <div>
                     <div className="text-slate-400">Số hiệu / Số đến</div>

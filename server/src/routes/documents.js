@@ -77,6 +77,28 @@ async function allocateAtomicNumber(tx, direction) {
   return direction === 'INCOMING' ? `${Prefix}${seqStr}` : `${seqStr}${Prefix}`;
 }
 
+// GET /api/documents/flow-summary (Thống kê số lượng từng bước luồng văn bản đến / đi)
+router.get('/flow-summary', async (req, res, next) => {
+  try {
+    const direction = req.query.direction === 'OUTGOING' ? 'OUTGOING' : 'INCOMING';
+    const scopeSql = buildScopeFilter(req.user);
+    const [countsRes, hubRes] = await Promise.all([
+      db.query(
+        `SELECT d.Status, COUNT(*) AS Cnt
+         FROM dbo.Documents d
+         WHERE d.IsDeleted = 0 AND d.Direction = @dir AND (${scopeSql})
+         GROUP BY d.Status`,
+        { dir: direction, scopeUserId: req.user.userId, scopeDeptId: req.user.departmentId || 0 }
+      ),
+      db.query(`SELECT TOP 1 DepartmentId, Code, Name, RoleDescription FROM dbo.Departments WHERE IsCentralDocHub = 1 AND IsActive = 1`),
+    ]);
+    const statusCounts = Object.fromEntries((countsRes.recordset || []).map((r) => [r.Status, Number(r.Cnt)]));
+    res.json({ direction, statusCounts, centralHub: hubRes.recordset[0] || null });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/documents/templates (Mẫu văn bản hành chính)
 router.get('/templates', async (_req, res, next) => {
   try {
@@ -476,6 +498,15 @@ router.post('/', validateBody(docSchema), async (req, res, next) => {
         incomingNum = await allocateAtomicNumber(tx, 'INCOMING');
       }
 
+      // Mặc định văn bản đến đi qua đơn vị đầu mối "Phòng Hành chính - Tổng hợp" nếu chưa chọn đơn vị
+      let deptId = d.departmentId || null;
+      if (!deptId && d.direction === 'INCOMING') {
+        const hubRes = await tx.query(`SELECT TOP 1 DepartmentId FROM dbo.Departments WHERE IsCentralDocHub = 1 AND IsActive = 1`);
+        deptId = hubRes.recordset[0]?.DepartmentId || req.user.departmentId || null;
+      } else if (!deptId) {
+        deptId = req.user.departmentId || null;
+      }
+
       const ins = await tx.query(
         `INSERT INTO dbo.Documents (
            Direction, IncomingNumber, DocumentNumber, Title, ContentSummary, DocumentType, CategoryField,
@@ -507,7 +538,7 @@ router.post('/', validateBody(docSchema), async (req, res, next) => {
           urgency: d.urgency,
           status: initialStatus,
           appReq: d.approvalLevelRequired || 1,
-          departmentId: d.departmentId || req.user.departmentId || null,
+          departmentId: deptId,
           assignedUnitId: d.assignedUnitId || null,
           createdBy: req.user.userId,
           aiSummary,

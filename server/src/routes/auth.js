@@ -11,6 +11,7 @@ const { authenticate } = require('../middleware/auth');
 const { validateBody } = require('../middleware/validate');
 const { logAudit, logSecurityEvent } = require('../services/auditService');
 const { generateTotpSecret, buildOtpAuthUri, verifyTotp } = require('../services/totpService');
+const { sendPasswordRecoveryEmail } = require('../services/emailService');
 
 const router = express.Router();
 
@@ -466,7 +467,7 @@ router.post('/forgot-password', otpLimiter, async (req, res, next) => {
         entityId: `#${user.UserId}`,
         details: `Yêu cầu mã khôi phục mật khẩu gửi tới ${user.Email}`,
       });
-      // Không trả mã OTP trong API response (Section II.11). Trên dev server ghi log nội bộ nếu SMTP chưa cấu hình.
+      await sendPasswordRecoveryEmail({ user, code });
       if (process.env.NODE_ENV !== 'production' && !process.env.SMTP_HOST) {
         console.log(`[QNU-MAIL-ADAPTER] Recovery code for ${user.Email}: ${code}`);
       }

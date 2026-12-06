@@ -10,17 +10,28 @@ const router = express.Router();
 router.use(authenticate);
 
 // GET /api/departments
-router.get('/', async (req, res, next) => {
+router.get('/', async (_req, res, next) => {
   try {
     const r = await db.query(
       `SELECT d.*, p.Name AS ParentName, h.FullName AS HeadName,
               (SELECT COUNT(*) FROM dbo.Users u WHERE u.DepartmentId = d.DepartmentId AND u.IsActive = 1) AS StaffCount,
-              (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0 AND (doc.DepartmentId = d.DepartmentId OR doc.AssignedUnitId = d.DepartmentId)) AS DocumentCount,
-              (SELECT COUNT(*) FROM dbo.DocumentProcessing dp JOIN dbo.Users u2 ON u2.UserId = dp.AssignedToUserId WHERE u2.DepartmentId = d.DepartmentId AND dp.Status <> 'HOAN_THANH') AS ActiveTaskCount
+              CASE
+                WHEN d.IsCentralDocHub = 1 THEN (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0)
+                ELSE (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0 AND (doc.DepartmentId = d.DepartmentId OR doc.AssignedUnitId = d.DepartmentId))
+              END AS DocumentCount,
+              CASE
+                WHEN d.IsCentralDocHub = 1 THEN (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0 AND doc.Direction = 'INCOMING')
+                ELSE (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0 AND doc.Direction = 'INCOMING' AND (doc.DepartmentId = d.DepartmentId OR doc.AssignedUnitId = d.DepartmentId))
+              END AS IncomingDocCount,
+              CASE
+                WHEN d.IsCentralDocHub = 1 THEN (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0 AND doc.Direction = 'OUTGOING')
+                ELSE (SELECT COUNT(*) FROM dbo.Documents doc WHERE doc.IsDeleted = 0 AND doc.Direction = 'OUTGOING' AND (doc.DepartmentId = d.DepartmentId OR doc.AssignedUnitId = d.DepartmentId))
+              END AS OutgoingDocCount,
+              (SELECT COUNT(*) FROM dbo.DocumentProcessing dp JOIN dbo.Users u2 ON u2.UserId = dp.AssignedToUserId WHERE u2.DepartmentId = d.DepartmentId AND dp.Status NOT IN ('DA_HOAN_THANH', 'TRA_LAI', 'DA_HUY')) AS ActiveTaskCount
        FROM dbo.Departments d
        LEFT JOIN dbo.Departments p ON p.DepartmentId = d.ParentId
        LEFT JOIN dbo.Users h ON h.UserId = d.HeadUserId
-       ORDER BY d.IsActive DESC, d.DepartmentId ASC`
+       ORDER BY d.IsActive DESC, d.IsCentralDocHub DESC, d.DepartmentId ASC`
     );
     res.json({ departments: r.recordset });
   } catch (err) {
@@ -34,6 +45,8 @@ const deptSchema = z.object({
   unitType: z.enum(['Ban Giám hiệu', 'Phòng ban', 'Khoa', 'Trung tâm']),
   parentId: z.coerce.number().int().positive().optional().nullable(),
   headUserId: z.coerce.number().int().positive().optional().nullable(),
+  isCentralDocHub: z.boolean().optional(),
+  roleDescription: z.string().trim().max(300).optional().nullable(),
 });
 
 // POST /api/departments (ADMIN)
@@ -47,15 +60,17 @@ router.post('/', requireRole('ADMIN'), validateBody(deptSchema), async (req, res
     }
 
     const ins = await db.query(
-      `INSERT INTO dbo.Departments (Code, Name, UnitType, ParentId, HeadUserId)
+      `INSERT INTO dbo.Departments (Code, Name, UnitType, ParentId, HeadUserId, IsCentralDocHub, RoleDescription)
        OUTPUT INSERTED.*
-       VALUES (@code, @name, @unitType, @parentId, @headUserId)`,
+       VALUES (@code, @name, @unitType, @parentId, @headUserId, @hub, @desc)`,
       {
         code,
         name: d.name,
         unitType: d.unitType,
         parentId: d.parentId || null,
         headUserId: d.headUserId || null,
+        hub: d.isCentralDocHub ? 1 : 0,
+        desc: d.roleDescription || null,
       }
     );
 
@@ -94,7 +109,10 @@ router.put('/:id', requireRole('ADMIN'), validateBody(deptSchema), async (req, r
 
     await db.query(
       `UPDATE dbo.Departments
-       SET Code = @code, Name = @name, UnitType = @unitType, ParentId = @parentId, HeadUserId = @headUserId, UpdatedAt = SYSDATETIME()
+       SET Code = @code, Name = @name, UnitType = @unitType, ParentId = @parentId, HeadUserId = @headUserId,
+           IsCentralDocHub = COALESCE(@hub, IsCentralDocHub),
+           RoleDescription = COALESCE(@desc, RoleDescription),
+           UpdatedAt = SYSDATETIME()
        WHERE DepartmentId = @id`,
       {
         id,
@@ -103,6 +121,8 @@ router.put('/:id', requireRole('ADMIN'), validateBody(deptSchema), async (req, r
         unitType: d.unitType,
         parentId: d.parentId && d.parentId !== id ? d.parentId : null,
         headUserId: d.headUserId || null,
+        hub: d.isCentralDocHub === undefined ? null : d.isCentralDocHub ? 1 : 0,
+        desc: d.roleDescription === undefined ? null : d.roleDescription,
       }
     );
 
@@ -122,7 +142,7 @@ router.put('/:id', requireRole('ADMIN'), validateBody(deptSchema), async (req, r
   }
 });
 
-// POST /api/departments/:id/deactivate-or-merge (ADMIN - Bảo toàn dữ liệu lịch sử)
+// POST /api/departments/:id/deactivate (ADMIN - Bảo toàn dữ liệu lịch sử)
 router.post('/:id/deactivate', requireRole('ADMIN'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -133,6 +153,9 @@ router.post('/:id/deactivate', requireRole('ADMIN'), async (req, res, next) => {
 
     const oldRes = await db.query(`SELECT * FROM dbo.Departments WHERE DepartmentId = @id`, { id });
     if (!oldRes.recordset[0]) return res.status(404).json({ message: 'Không tìm thấy đơn vị.' });
+    if (oldRes.recordset[0].IsCentralDocHub) {
+      return res.status(400).json({ message: 'Không thể vô hiệu hóa đơn vị đầu mối quản lý toàn bộ công văn.' });
+    }
 
     await db.transaction(async (tx) => {
       await tx.query(

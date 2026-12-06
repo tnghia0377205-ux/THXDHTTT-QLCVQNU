@@ -192,8 +192,8 @@ async function main() {
     assert(t4.data.documentNumber && t4.data.documentNumber.includes('/QNU-HCTH'));
     console.log('7. Full Outgoing workflow + RSA-SHA256 verification + VersionLock + Atomic numbering OK:', t4.data.documentNumber);
 
-    // Verify Dashboard, Tasks, Archive, AI
-    const [dash, tasks, arch, aiRes] = await Promise.all([
+    // Verify Dashboard, Tasks, Archive, AI, Departments CentralHub & FlowSummary
+    const [dash, tasks, arch, aiRes, deptsRes, flowIn, flowOut] = await Promise.all([
       req('/dashboard', { headers: { Authorization: `Bearer ${ldTok}` } }),
       req('/tasks', { headers: { Authorization: `Bearer ${cvTok}` } }),
       req('/archive', { headers: { Authorization: `Bearer ${vtTok}` } }),
@@ -202,12 +202,20 @@ async function main() {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cvTok}` },
         body: JSON.stringify({ question: 'Tìm văn bản về chuyển đổi số' }),
       }),
+      req('/departments', { headers: { Authorization: `Bearer ${vtTok}` } }),
+      req('/documents/flow-summary?direction=INCOMING', { headers: { Authorization: `Bearer ${vtTok}` } }),
+      req('/documents/flow-summary?direction=OUTGOING', { headers: { Authorization: `Bearer ${vtTok}` } }),
     ]);
     assert.strictEqual(dash.status, 200);
     assert.strictEqual(tasks.status, 200);
     assert.strictEqual(arch.status, 200);
     assert.strictEqual(aiRes.status, 200);
-    console.log('8. Dashboard, Tasks, Archive, AI endpoints OK. ALL TESTS PASSED 100%!');
+    assert.strictEqual(deptsRes.status, 200);
+    assert(deptsRes.data.departments.some((d) => d.Code === 'PHC_TH' && d.IsCentralDocHub === true));
+    assert.strictEqual(flowIn.status, 200);
+    assert.strictEqual(flowOut.status, 200);
+    assert(flowIn.data.centralHub && flowIn.data.centralHub.Code === 'PHC_TH');
+    console.log('8. Dashboard, Tasks, Archive, AI, PHC_TH CentralHub & FlowSummary OK. ALL TESTS PASSED 100%!');
   } finally {
     serverProc.kill();
   }

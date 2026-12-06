@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Database, HardDrive, Activity, Settings, ShieldCheck, Save, RefreshCw } from 'lucide-react';
+import { Database, HardDrive, Activity, Settings, ShieldCheck, Save, RefreshCw, Mail, Send } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
@@ -7,6 +7,7 @@ const GROUP_LABELS = {
   CATALOG: 'Danh mục',
   SECURITY: 'Bảo mật',
   STORAGE: 'Lưu trữ',
+  EMAIL: 'Thư điện tử',
 };
 
 const CONFIG_TITLE_MAP = {
@@ -16,6 +17,10 @@ const CONFIG_TITLE_MAP = {
   'SECURITY.MAX_FAILED_LOGINS': 'Số lần đăng nhập sai tối đa trước khi khóa',
   'SECURITY.REQUIRE_MFA_HIGH_ROLES': 'Bắt buộc xác thực hai lớp cho Quản trị viên và Lãnh đạo',
   'UPLOAD.MAX_FILE_MB': 'Dung lượng tệp đính kèm tối đa (MB)',
+  'SMTP.HOST': 'Máy chủ gửi thư (SMTP Host)',
+  'SMTP.PORT': 'Cổng kết nối SMTP',
+  'SMTP.USER': 'Tài khoản gửi thư (SMTP User)',
+  'SMTP.FROM': 'Tên và địa chỉ người gửi mặc định',
 };
 
 const BACKUP_STATUS_LABELS = {
@@ -29,13 +34,32 @@ export default function AdminSystemPage() {
   const [health, setHealth] = useState(null);
   const [configs, setConfigs] = useState([]);
   const [backups, setBackups] = useState([]);
+  const [emailLogs, setEmailLogs] = useState([]);
+  const [testEmail, setTestEmail] = useState('');
   const [editMap, setEditMap] = useState({});
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
   if (user?.roleCode !== 'ADMIN') {
-    return (
+    async function handleTestEmail(e) {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch('/admin/test-email', {
+        method: 'POST',
+        body: JSON.stringify({ toEmail: testEmail || user.email }),
+      });
+      setMsg(res.detail);
+      load();
+    } catch (ex) {
+      setErr(ex.message);
+      load();
+    }
+  }
+
+  return (
       <div className="p-8 bg-white rounded-xl border border-rose-200 text-sm text-rose-700">
         Chỉ Quản trị viên mới được phép truy cập khu vực quản trị hệ thống.
       </div>
@@ -44,14 +68,16 @@ export default function AdminSystemPage() {
 
   async function load() {
     try {
-      const [h, c, b] = await Promise.all([
+      const [h, c, b, e] = await Promise.all([
         apiFetch('/admin/system-health'),
         apiFetch('/admin/configs'),
         apiFetch('/admin/backups'),
+        apiFetch('/admin/email-logs'),
       ]);
       setHealth(h);
       setConfigs(c.configs || []);
       setBackups(b.backups || []);
+      setEmailLogs(e.emailLogs || []);
       const map = {};
       (c.configs || []).forEach((item) => {
         map[item.ConfigKey] = item.ConfigValue;
@@ -105,6 +131,23 @@ export default function AdminSystemPage() {
       load();
     } catch (ex) {
       setErr(ex.message);
+    }
+  }
+
+  async function handleTestEmail(e) {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch('/admin/test-email', {
+        method: 'POST',
+        body: JSON.stringify({ toEmail: testEmail || user.email }),
+      });
+      setMsg(res.detail);
+      load();
+    } catch (ex) {
+      setErr(ex.message);
+      load();
     }
   }
 
@@ -269,6 +312,92 @@ export default function AdminSystemPage() {
               </div>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Email Logs & SMTP Test */}
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Mail className="w-4 h-4 text-blue-600" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Nhật ký gửi Email tự động</h2>
+              <p className="text-xs text-slate-500">
+                Tự động gửi tên đăng nhập và mật khẩu tạm thời khi cấp tài khoản hoặc đặt lại mật khẩu (mật khẩu SMTP_PASS cấu hình trong server/.env)
+              </p>
+            </div>
+          </div>
+          <form onSubmit={handleTestEmail} className="flex items-center gap-2">
+            <input
+              type="email"
+              value={testEmail}
+              onChange={(e) => setTestEmail(e.target.value)}
+              placeholder={user.email || 'Email nhận kiểm thử...'}
+              className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+            >
+              <Send className="w-3.5 h-3.5" /> Gửi thử Email
+            </button>
+          </form>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="py-3 px-4">Thời gian</th>
+                <th className="py-3 px-4">Người nhận</th>
+                <th className="py-3 px-4">Loại thư</th>
+                <th className="py-3 px-4">Trạng thái</th>
+                <th className="py-3 px-4">Chi tiết</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {emailLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-500">
+                    Chưa có lịch sử gửi email nào.
+                  </td>
+                </tr>
+              ) : (
+                emailLogs.map((el) => (
+                  <tr key={el.EmailLogId}>
+                    <td className="py-3 px-4 whitespace-nowrap">{new Date(el.CreatedAt).toLocaleString('vi-VN')}</td>
+                    <td className="py-3 px-4 font-medium">{el.RecipientEmail}</td>
+                    <td className="py-3 px-4">
+                      {el.EmailType === 'ACCOUNT_CREATED'
+                        ? 'Cấp tài khoản mới'
+                        : el.EmailType === 'PASSWORD_RESET'
+                        ? 'Đặt lại mật khẩu'
+                        : el.EmailType === 'PASSWORD_RECOVERY'
+                        ? 'Khôi phục mật khẩu'
+                        : 'Kiểm thử kết nối'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          el.Status === 'SENT'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : el.Status === 'SMTP_NOT_CONFIGURED'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {el.Status === 'SENT'
+                          ? 'Đã gửi'
+                          : el.Status === 'SMTP_NOT_CONFIGURED'
+                          ? 'Chưa cấu hình SMTP'
+                          : 'Gửi lỗi'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-slate-500 max-w-sm truncate">{el.ErrorMessage || el.MessageId || 'Thành công'}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
