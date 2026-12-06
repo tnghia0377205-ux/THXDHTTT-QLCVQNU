@@ -187,4 +187,65 @@ router.post('/:id/deactivate', requireRole('ADMIN'), async (req, res, next) => {
   }
 });
 
+// DELETE /api/departments/:id (ADMIN - Xóa vĩnh viễn đơn vị khi không còn dữ liệu ràng buộc)
+router.delete('/:id', requireRole('ADMIN'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ message: 'ID đơn vị không hợp lệ.' });
+    }
+
+    const oldRes = await db.query(`SELECT * FROM dbo.Departments WHERE DepartmentId = @id`, { id });
+    const dept = oldRes.recordset[0];
+    if (!dept) return res.status(404).json({ message: 'Không tìm thấy đơn vị.' });
+    if (dept.IsCentralDocHub) {
+      return res.status(400).json({ message: 'Không thể xóa đơn vị đầu mối quản lý toàn bộ công văn.' });
+    }
+
+    const refRes = await db.query(
+      `SELECT
+        (SELECT COUNT(*) FROM dbo.Users WHERE DepartmentId = @id) AS UserCount,
+        (SELECT COUNT(*) FROM dbo.Departments WHERE ParentId = @id) AS ChildDeptCount,
+        (SELECT COUNT(*) FROM dbo.Documents WHERE DepartmentId = @id OR AssignedUnitId = @id) AS DocCount,
+        (SELECT COUNT(*) FROM dbo.DocumentRecipients WHERE DepartmentId = @id) AS RecipientCount,
+        (SELECT COUNT(*) FROM dbo.Delegations WHERE ScopeDepartmentId = @id) AS DelegationCount`,
+      { id }
+    );
+    const refs = refRes.recordset[0] || {};
+    const blockers = [
+      refs.UserCount > 0 && `${refs.UserCount} tài khoản cán bộ`,
+      refs.ChildDeptCount > 0 && `${refs.ChildDeptCount} đơn vị trực thuộc`,
+      refs.DocCount + refs.RecipientCount > 0 && `${refs.DocCount + refs.RecipientCount} công văn/văn bản liên quan`,
+      refs.DelegationCount > 0 && `${refs.DelegationCount} ủy quyền phạm vi đơn vị`,
+    ].filter(Boolean);
+
+    if (blockers.length > 0) {
+      return res.status(409).json({
+        message: `Không thể xóa đơn vị "${dept.Name}" vì vẫn còn: ${blockers.join(', ')}. Vui lòng chuyển dữ liệu trước hoặc dùng chức năng Sáp nhập / Ngưng.`,
+      });
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE dbo.StaffRegistry SET DepartmentId = NULL WHERE DepartmentId = @id`, { id });
+      await tx.query(`UPDATE dbo.Departments SET MergedIntoDepartmentId = NULL WHERE MergedIntoDepartmentId = @id`, { id });
+      await tx.query(`UPDATE dbo.DepartmentHistory SET OldDepartmentId = NULL WHERE OldDepartmentId = @id`, { id });
+      await tx.query(`UPDATE dbo.DepartmentHistory SET NewDepartmentId = NULL WHERE NewDepartmentId = @id`, { id });
+      await tx.query(`DELETE FROM dbo.Departments WHERE DepartmentId = @id`, { id });
+    });
+
+    await logAudit({
+      req,
+      action: 'DELETE_DEPARTMENT',
+      entityType: 'DEPARTMENT',
+      entityId: `#${id}`,
+      details: `Xóa vĩnh viễn đơn vị ${dept.Code} - ${dept.Name}`,
+      severity: 'WARNING',
+    });
+
+    res.json({ message: `Đã xóa vĩnh viễn đơn vị "${dept.Name}".` });
+  } catch (err) {
+    next(err);
+  }
+});
+
 module.exports = router;

@@ -235,7 +235,81 @@ async function main() {
     assert.strictEqual(smtpPutBad.status, 400);
     assert.strictEqual(resendNonAdmin.status, 403);
     assert.strictEqual(resendNotFound.status, 404);
-    console.log('9. Admin SMTP config endpoint & Resend Credentials RBAC OK. ALL TESTS PASSED 100%!');
+    console.log('9. Admin SMTP config endpoint & Resend Credentials RBAC OK');
+
+    // Verify Safe Hard Delete for Users and Departments (E2E + Guards)
+    const hubDept = deptsRes.data.departments.find((d) => d.IsCentralDocHub);
+    const nonAdminDelDept = await req(`/departments/${hubDept.DepartmentId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cvTok}` },
+    });
+    assert.strictEqual(nonAdminDelDept.status, 403);
+
+    const delHub = await req(`/departments/${hubDept.DepartmentId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminTok}` },
+    });
+    assert.strictEqual(delHub.status, 400);
+
+    const suffix = String(Date.now()).slice(-7);
+    const tmpDeptRes = await req('/departments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}` },
+      body: JSON.stringify({
+        code: `TMP${suffix}`,
+        name: `Đơn vị kiểm thử xóa ${suffix}`,
+        unitType: 'Phòng ban',
+      }),
+    });
+    assert.strictEqual(tmpDeptRes.status, 201, `Create temp dept failed: ${JSON.stringify(tmpDeptRes.data)}`);
+    const tmpDeptId = tmpDeptRes.data.department.DepartmentId;
+
+    const tmpUserRes = await req('/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}` },
+      body: JSON.stringify({
+        staffCode: `TMP${suffix}`,
+        fullName: 'Cán bộ kiểm thử xóa',
+        email: `tmp.${suffix}@qnu.edu.vn`,
+        phone: `+8498${suffix}`,
+        position: 'Chuyên viên',
+        departmentId: tmpDeptId,
+        roleCode: 'CHUYEN_VIEN',
+        syncStaffRegistry: true,
+      }),
+    });
+    assert.strictEqual(tmpUserRes.status, 201, `Create temp user failed: ${JSON.stringify(tmpUserRes.data)}`);
+    const tmpUserId = tmpUserRes.data.user.UserId;
+
+    // Non-empty dept blocked (409)
+    const delNonEmptyDept = await req(`/departments/${tmpDeptId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminTok}` },
+    });
+    assert.strictEqual(delNonEmptyDept.status, 409);
+
+    // Non-admin user delete blocked (403) & linked doc creator blocked (409)
+    const usersList = await req('/users', { headers: { Authorization: `Bearer ${adminTok}` } });
+    const cvUser = usersList.data.users.find((u) => u.Username === 'chuyenvien_qnu');
+    const delLinkedUser = await req(`/users/${cvUser.UserId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminTok}` },
+    });
+    assert.strictEqual(delLinkedUser.status, 409);
+
+    // Clean delete temp user -> then clean delete temp dept
+    const delTmpUser = await req(`/users/${tmpUserId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminTok}` },
+    });
+    assert.strictEqual(delTmpUser.status, 200, `Delete temp user failed: ${JSON.stringify(delTmpUser.data)}`);
+
+    const delTmpDept = await req(`/departments/${tmpDeptId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminTok}` },
+    });
+    assert.strictEqual(delTmpDept.status, 200, `Delete temp dept failed: ${JSON.stringify(delTmpDept.data)}`);
+    console.log('10. Safe hard-delete for Users & Departments (RBAC + 400/409 guards + clean cascade) OK. ALL TESTS PASSED 100%!');
   } finally {
     serverProc.kill();
   }

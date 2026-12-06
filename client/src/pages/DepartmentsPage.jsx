@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Plus, Edit3, GitMerge, ShieldCheck } from 'lucide-react';
+import { Building2, Plus, Edit3, GitMerge, ShieldCheck, Trash2 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
@@ -19,6 +19,8 @@ export default function DepartmentsPage({ searchQuery = '' }) {
     roleDescription: '',
   });
   const [err, setErr] = useState('');
+  const [pageErr, setPageErr] = useState('');
+  const [msg, setMsg] = useState('');
 
   async function load() {
     setLoading(true);
@@ -86,14 +88,35 @@ export default function DepartmentsPage({ searchQuery = '' }) {
       `Vô hiệu hóa đơn vị "${d.Name}" (bảo toàn lịch sử).\nNếu muốn sáp nhập cán bộ sang đơn vị khác, nhập ID đơn vị đích (để trống nếu chỉ vô hiệu hóa):`
     );
     if (mergeId === null) return;
+    setPageErr('');
+    setMsg('');
     try {
-      await apiFetch(`/departments/${d.DepartmentId}/deactivate`, {
+      const res = await apiFetch(`/departments/${d.DepartmentId}/deactivate`, {
         method: 'POST',
         body: JSON.stringify({ mergeIntoDepartmentId: mergeId ? Number(mergeId) : null }),
       });
+      setMsg(res.message);
       load();
     } catch (ex) {
-      alert(ex.message);
+      setPageErr(ex.message);
+    }
+  }
+
+  async function deleteDepartment(d) {
+    if (
+      !window.confirm(
+        `Xác nhận XÓA VĨNH VIỄN đơn vị "${d.Name}" (${d.Code})?\nLưu ý: Hệ thống chỉ cho phép xóa khi đơn vị không còn cán bộ, đơn vị con hoặc công văn liên quan.`
+      )
+    )
+      return;
+    setPageErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch(`/departments/${d.DepartmentId}`, { method: 'DELETE' });
+      setMsg(res.message);
+      load();
+    } catch (ex) {
+      setPageErr(ex.message);
     }
   }
 
@@ -129,6 +152,9 @@ export default function DepartmentsPage({ searchQuery = '' }) {
           </button>
         )}
       </div>
+
+      {pageErr && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">{pageErr}</div>}
+      {msg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">{msg}</div>}
 
       {centralHub && (
         <div className="p-4 rounded-xl bg-blue-50/80 border border-blue-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -224,20 +250,30 @@ export default function DepartmentsPage({ searchQuery = '' }) {
                 </div>
               </div>
 
-              {isAdmin && d.IsActive && (
-                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                  <button
-                    onClick={() => openEdit(d)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-slate-200 hover:bg-slate-50"
-                  >
-                    <Edit3 className="w-3 h-3" /> Sửa
-                  </button>
-                  {!d.IsCentralDocHub && (
+              {isAdmin && (d.IsActive || !d.IsCentralDocHub) && (
+                <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+                  {d.IsActive && (
+                    <button
+                      onClick={() => openEdit(d)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-slate-200 hover:bg-slate-50"
+                    >
+                      <Edit3 className="w-3 h-3" /> Sửa
+                    </button>
+                  )}
+                  {d.IsActive && !d.IsCentralDocHub && (
                     <button
                       onClick={() => deactivateOrMerge(d)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-amber-200 text-amber-700 hover:bg-amber-50"
                     >
                       <GitMerge className="w-3 h-3" /> Sáp nhập / Ngưng
+                    </button>
+                  )}
+                  {!d.IsCentralDocHub && (
+                    <button
+                      onClick={() => deleteDepartment(d)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50"
+                    >
+                      <Trash2 className="w-3 h-3" /> Xóa
                     </button>
                   )}
                 </div>

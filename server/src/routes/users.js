@@ -541,6 +541,92 @@ router.post('/:id/resend-credentials', async (req, res, next) => {
   }
 });
 
+// DELETE /api/users/:id (Xóa vĩnh viễn tài khoản chưa phát sinh nghiệp vụ công văn)
+router.delete('/:id', async (req, res, next) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ message: 'ID tài khoản không hợp lệ.' });
+    }
+    if (targetId === req.user.userId) {
+      return res.status(400).json({ message: 'Không thể tự xóa chính tài khoản đang đăng nhập.' });
+    }
+
+    const uRes = await db.query(
+      `SELECT UserId, StaffCode, Username, FullName, RoleCode, IsActive FROM dbo.Users WHERE UserId = @id`,
+      { id: targetId }
+    );
+    const targetUser = uRes.recordset[0];
+    if (!targetUser) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    if (String(targetUser.Username || '').toLowerCase() === 'admin') {
+      return res.status(400).json({ message: 'Không thể xóa tài khoản quản trị mặc định (admin).' });
+    }
+
+    if (targetUser.RoleCode === 'ADMIN' && targetUser.IsActive) {
+      const adminCntRes = await db.query(
+        `SELECT COUNT(*) AS Cnt FROM dbo.Users WHERE RoleCode = 'ADMIN' AND IsActive = 1 AND UserId <> @id`,
+        { id: targetId }
+      );
+      if ((adminCntRes.recordset[0]?.Cnt || 0) === 0) {
+        return res.status(400).json({ message: 'Hệ thống phải giữ ít nhất 1 Quản trị viên đang hoạt động.' });
+      }
+    }
+
+    const refRes = await db.query(
+      `SELECT
+        (SELECT COUNT(*) FROM dbo.Documents WHERE CreatedBy = @id OR ApprovedBy = @id OR SignedBy = @id OR PublishedBy = @id OR DeletedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentSignatures WHERE SignerUserId = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentApprovals WHERE ApproverUserId = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentAttachments WHERE UploadedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentDispatches WHERE DispatchedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentVersions WHERE CreatedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentStatusHistory WHERE ChangedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentProcessing WHERE AssignedToUserId = @id OR AssignedByUserId = @id OR ApprovedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentProcessingHistory WHERE OldAssigneeId = @id OR NewAssigneeId = @id OR ChangedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentRecipients WHERE ConfirmedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.DocumentTemplates WHERE CreatedBy = @id) +
+        (SELECT COUNT(*) FROM dbo.Delegations WHERE FromUserId = @id OR ToUserId = @id) AS LinkedCount`,
+      { id: targetId }
+    );
+    const linkedCount = refRes.recordset[0]?.LinkedCount || 0;
+    if (linkedCount > 0) {
+      return res.status(409).json({
+        message: `Không thể xóa vĩnh viễn "${targetUser.Username}" vì tài khoản đã phát sinh ${linkedCount} dữ liệu nghiệp vụ công văn/xử lý/ký duyệt. Vui lòng dùng chức năng Vô hiệu hóa để bảo toàn hồ sơ.`,
+      });
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.query(`DELETE FROM dbo.UserSessions WHERE UserId = @id`, { id: targetId });
+      await tx.query(`DELETE FROM dbo.UserRoles WHERE UserId = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.UserRoles SET AssignedBy = NULL WHERE AssignedBy = @id`, { id: targetId });
+      await tx.query(`DELETE FROM dbo.IdentityVerifications WHERE UserId = @id`, { id: targetId });
+      await tx.query(`DELETE FROM dbo.Notifications WHERE UserId = @id`, { id: targetId });
+      await tx.query(`DELETE FROM dbo.DepartmentHistory WHERE UserId = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.DepartmentHistory SET ChangedBy = NULL WHERE ChangedBy = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.EmailLogs SET UserId = NULL WHERE UserId = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.EmailLogs SET SentBy = NULL WHERE SentBy = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.SecurityEvents SET UserId = NULL WHERE UserId = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.SystemConfigs SET UpdatedBy = NULL WHERE UpdatedBy = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.BackupRecords SET CreatedBy = NULL WHERE CreatedBy = @id`, { id: targetId });
+      await tx.query(`UPDATE dbo.Departments SET HeadUserId = NULL WHERE HeadUserId = @id`, { id: targetId });
+      await tx.query(`DELETE FROM dbo.Users WHERE UserId = @id`, { id: targetId });
+    });
+
+    await logAudit({
+      req,
+      action: 'DELETE_USER',
+      entityType: 'USER',
+      entityId: `#${targetId}`,
+      details: `Xóa vĩnh viễn tài khoản ${targetUser.Username} (${targetUser.StaffCode} - ${targetUser.FullName})`,
+      severity: 'WARNING',
+    });
+
+    res.json({ message: `Đã xóa vĩnh viễn tài khoản ${targetUser.Username}.` });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/users/:id/history
 router.get('/:id/history', async (req, res, next) => {
   try {

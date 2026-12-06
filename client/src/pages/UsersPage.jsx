@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { UserPlus, Edit3, Unlock, KeyRound, History, UserX, UserCheck, Monitor, Copy, Mail } from 'lucide-react';
+import { UserPlus, Edit3, Unlock, KeyRound, History, UserX, UserCheck, Monitor, Copy, Mail, Trash2 } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { ROLE_LABELS, RoleBadge } from '../components/StatusBadge';
 
 export default function UsersPage({ searchQuery = '' }) {
+  const { user: currentUser } = useAuth();
   const [tab, setTab] = useState('users'); // 'users' | 'sessions'
   const [users, setUsers] = useState([]);
   const [staffRegistry, setStaffRegistry] = useState([]);
@@ -222,6 +224,24 @@ export default function UsersPage({ searchQuery = '' }) {
     }
   }
 
+  async function deleteUser(u) {
+    if (
+      !window.confirm(
+        `Xác nhận XÓA VĨNH VIỄN tài khoản "${u.Username}" (${u.FullName})?\nLưu ý: Hệ thống chỉ cho phép xóa khi tài khoản chưa phát sinh dữ liệu công văn/xử lý/ký duyệt.`
+      )
+    )
+      return;
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch(`/users/${u.UserId}`, { method: 'DELETE' });
+      setMsg(res.message);
+      load();
+    } catch (ex) {
+      setErr(ex.message);
+    }
+  }
+
   async function viewHistory(u) {
     try {
       const res = await apiFetch(`/users/${u.UserId}/history`);
@@ -421,6 +441,15 @@ export default function UsersPage({ searchQuery = '' }) {
                             >
                               {u.IsActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
                             </button>
+                            {u.UserId !== currentUser?.userId && u.Username?.toLowerCase() !== 'admin' && (
+                              <button
+                                onClick={() => deleteUser(u)}
+                                title="Xóa vĩnh viễn tài khoản"
+                                className="p-1.5 rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );
