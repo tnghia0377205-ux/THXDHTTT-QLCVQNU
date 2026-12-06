@@ -420,8 +420,8 @@ router.patch('/:id/status', async (req, res, next) => {
 
     const activeBit = isActive ? 1 : 0;
     await db.query(
-      `UPDATE dbo.Users SET IsActive = @a, AccountStatus = CASE WHEN @a = 1 THEN 'ACTIVE' ELSE 'DISABLED' END, UpdatedAt = SYSDATETIME() WHERE UserId = @id`,
-      { a: activeBit, id: targetId }
+      `UPDATE dbo.Users SET IsActive = @a, AccountStatus = @accStatus, UpdatedAt = SYSDATETIME() WHERE UserId = @id`,
+      { a: activeBit, accStatus: activeBit ? 'ACTIVE' : 'DISABLED', id: targetId }
     );
     if (!activeBit) {
       await db.query(`UPDATE dbo.UserSessions SET IsRevoked = 1 WHERE UserId = @id`, { id: targetId });

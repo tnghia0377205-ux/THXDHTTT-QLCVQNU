@@ -19,8 +19,7 @@ router.get('/', async (req, res, next) => {
        FROM dbo.Documents d
        LEFT JOIN dbo.Departments dept ON dept.DepartmentId = d.DepartmentId
        LEFT JOIN dbo.Departments unit ON unit.DepartmentId = d.AssignedUnitId
-       WHERE d.IsDeleted = @deleted
-         AND (@deleted = 1 OR d.Status = 'LUU_TRU')
+       WHERE ((@deleted = 1 AND d.IsDeleted = 1) OR (@deleted = 0 AND d.IsDeleted = 0 AND d.Status = 'LUU_TRU'))
          AND (@year IS NULL OR YEAR(COALESCE(d.ArchivedAt, d.IssueDate, d.CreatedAt)) = @year)
          AND (@direction IS NULL OR d.Direction = @direction)
          AND (@search IS NULL OR d.Title LIKE @search OR d.DocumentNumber LIKE @search OR d.ArchiveBoxCode LIKE @search)

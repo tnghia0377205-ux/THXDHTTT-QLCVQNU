@@ -92,9 +92,15 @@ app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.get('/api/health', async (_req, res) => {
   try {
     const info = await db.ping();
-    res.json({ status: 'ok', service: 'Công văn số QNU API', db: info.dbName, authMode: db.AUTH_MODE });
+    res.json({
+      status: 'ok',
+      service: 'Công văn số QNU API',
+      db: info.dbName,
+      client: db.DB_CLIENT,
+      authMode: db.AUTH_MODE,
+    });
   } catch {
-    res.status(503).json({ status: 'error', message: 'Không thể kết nối SQL Server 2022.' });
+    res.status(503).json({ status: 'error', message: `Không thể kết nối CSDL (${db.DB_CLIENT}).` });
   }
 });
 
@@ -127,6 +133,7 @@ app.use(errorHandler);
 async function startServer() {
   const shouldAutoMigrate =
     String(process.env.DB_AUTO_MIGRATE || '').toLowerCase() === 'true' ||
+    (db.DB_CLIENT === 'postgres' && String(process.env.DB_AUTO_MIGRATE || '').toLowerCase() !== 'false') ||
     (db.AUTH_MODE === 'sql' && String(process.env.DB_AUTO_MIGRATE || '').toLowerCase() !== 'false');
 
   if (shouldAutoMigrate) {

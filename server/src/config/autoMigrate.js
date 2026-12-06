@@ -5,6 +5,7 @@ const db = require('./db');
 const { seed } = require('./initDb');
 
 const DATABASE_DIR = path.resolve(__dirname, '../../../database');
+const POSTGRES_DIR = path.resolve(DATABASE_DIR, 'postgres');
 const SKIP_FILES = new Set(['04_migrate_from_live.sql']);
 
 function splitSqlBatches(sqlText) {
@@ -25,7 +26,7 @@ function splitSqlBatches(sqlText) {
     });
 }
 
-async function applySqlFile(filePath, fileName) {
+async function applySqlFile(filePath, fileName, isPostgres) {
   const raw = fs.readFileSync(filePath, 'utf8');
   const checksum = crypto.createHash('sha256').update(raw).digest('hex');
 
@@ -34,61 +35,82 @@ async function applySqlFile(filePath, fileName) {
     return false;
   }
 
-  const batches = splitSqlBatches(raw);
-  for (const batch of batches) {
-    await db.query(batch);
+  if (isPostgres) {
+    await db.rawExec(raw);
+  } else {
+    const batches = splitSqlBatches(raw);
+    for (const batch of batches) {
+      await db.query(batch);
+    }
   }
 
-  await db.query(
-    `IF EXISTS (SELECT 1 FROM dbo.SchemaMigrations WHERE FileName = @f)
-       UPDATE dbo.SchemaMigrations SET Checksum = @c, AppliedAt = SYSDATETIME() WHERE FileName = @f
-     ELSE
-       INSERT INTO dbo.SchemaMigrations (FileName, Checksum) VALUES (@f, @c)`,
-    { f: fileName, c: checksum }
-  );
+  if (existing.recordset.length > 0) {
+    await db.query(
+      `UPDATE dbo.SchemaMigrations SET Checksum = @c, AppliedAt = SYSDATETIME() WHERE FileName = @f`,
+      { f: fileName, c: checksum }
+    );
+  } else {
+    await db.query(
+      `INSERT INTO dbo.SchemaMigrations (FileName, Checksum) VALUES (@f, @c)`,
+      { f: fileName, c: checksum }
+    );
+  }
   return true;
 }
 
 /**
- * Tự động chạy schema/migration (*.sql trong /database) và seed dữ liệu khởi tạo nếu CSDL còn trống.
- * Đảm bảo mọi lần chỉnh sửa/nâng cấp schema qua Git đều tự đồng bộ lên Cloud SQL Server an toàn.
+ * Tự động đồng bộ schema/migration (SQL Server hoặc PostgreSQL) và seed dữ liệu mẫu nếu CSDL còn trống.
  */
 async function ensureDatabaseReady() {
-  await db.query(`
-    IF OBJECT_ID(N'dbo.SchemaMigrations', N'U') IS NULL
-    CREATE TABLE dbo.SchemaMigrations (
-      FileName NVARCHAR(150) PRIMARY KEY,
-      Checksum CHAR(64) NOT NULL,
-      AppliedAt DATETIME2 NOT NULL DEFAULT SYSDATETIME()
-    );
-  `);
+  const isPostgres = db.DB_CLIENT === 'postgres';
 
-  if (fs.existsSync(DATABASE_DIR)) {
+  if (isPostgres) {
+    await db.rawExec(`
+      CREATE TABLE IF NOT EXISTS SchemaMigrations (
+        FileName VARCHAR(150) PRIMARY KEY,
+        Checksum CHAR(64) NOT NULL,
+        AppliedAt TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `);
+  } else {
+    await db.query(`
+      IF OBJECT_ID(N'dbo.SchemaMigrations', N'U') IS NULL
+      CREATE TABLE dbo.SchemaMigrations (
+        FileName NVARCHAR(150) PRIMARY KEY,
+        Checksum CHAR(64) NOT NULL,
+        AppliedAt DATETIME2 NOT NULL DEFAULT SYSDATETIME()
+      );
+    `);
+  }
+
+  const targetDir = isPostgres ? POSTGRES_DIR : DATABASE_DIR;
+  if (fs.existsSync(targetDir)) {
     const sqlFiles = fs
-      .readdirSync(DATABASE_DIR)
+      .readdirSync(targetDir)
       .filter((f) => f.toLowerCase().endsWith('.sql') && !SKIP_FILES.has(f))
       .sort();
 
     for (const fileName of sqlFiles) {
-      const applied = await applySqlFile(path.join(DATABASE_DIR, fileName), fileName);
+      const applied = await applySqlFile(path.join(targetDir, fileName), fileName, isPostgres);
       if (applied) {
-        console.log(`[AutoMigrate] Đã áp dụng script SQL: ${fileName}`);
+        console.log(`[AutoMigrate:${db.DB_CLIENT}] Đã áp dụng script SQL: ${fileName}`);
       }
     }
   }
 
   const userCountRes = await db.query(`SELECT COUNT(*) AS Cnt FROM dbo.Users`);
-  if ((userCountRes.recordset[0]?.Cnt || 0) === 0) {
-    console.log('[AutoMigrate] Bảng Users đang trống -> tự động khởi tạo dữ liệu mẫu QNU...');
+  if (Number(userCountRes.recordset[0]?.Cnt || 0) === 0) {
+    console.log(`[AutoMigrate:${db.DB_CLIENT}] Bảng Users đang trống -> tự động khởi tạo dữ liệu mẫu QNU...`);
     await seed();
     await db.query(`
-      UPDATE s
-      SET DepartmentId = d.DepartmentId
-      FROM dbo.StaffRegistry s
-      JOIN dbo.Departments d
-        ON (s.StaffCode IN ('QNU-CV003', 'QNU-LD002') AND d.Code = 'KCNTT')
-        OR (s.StaffCode = 'QNU-CV004' AND d.Code = 'PDT')
-      WHERE s.DepartmentId IS NULL
+      UPDATE dbo.StaffRegistry
+      SET DepartmentId = (SELECT TOP 1 DepartmentId FROM dbo.Departments WHERE Code = 'KCNTT')
+      WHERE StaffCode IN ('QNU-CV003', 'QNU-LD002') AND DepartmentId IS NULL
+    `);
+    await db.query(`
+      UPDATE dbo.StaffRegistry
+      SET DepartmentId = (SELECT TOP 1 DepartmentId FROM dbo.Departments WHERE Code = 'PDT')
+      WHERE StaffCode = 'QNU-CV004' AND DepartmentId IS NULL
     `);
   }
 }

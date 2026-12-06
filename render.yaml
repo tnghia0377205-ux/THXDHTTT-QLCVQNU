@@ -11,22 +11,14 @@ services:
         value: production
       - key: PORT
         value: 5050
-      - key: DB_AUTH_MODE
-        value: sql
+      - key: DB_CLIENT
+        value: postgres
       - key: DB_AUTO_MIGRATE
         value: true
-      - key: DB_ENCRYPT
-        value: true
-      - key: DB_SERVER
-        sync: false
-      - key: DB_PORT
-        value: 1433
-      - key: DB_NAME
-        value: CongVanSoQNU
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cong-van-so-qnu-db
+          property: connectionString
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
@@ -51,3 +43,8 @@ services:
         sync: false
       - key: APP_PUBLIC_URL
         sync: false
+
+databases:
+  - name: cong-van-so-qnu-db
+    plan: free
+    databaseName: congvansoqnu

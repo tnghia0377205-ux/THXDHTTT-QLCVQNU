@@ -269,12 +269,47 @@ router.post('/backups', requireRole('ADMIN'), requirePermission('BACKUP_MANAGE')
     const backupDir = path.join(__dirname, '..', '..', '..', 'backups');
     fs.mkdirSync(backupDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const bakPath = path.join(backupDir, `CongVanSoQNU_${stamp}.bak`);
 
-    // Thực hiện BACKUP DATABASE thật trên SQL Server 2022
-    await db.query(`BACKUP DATABASE [CongVanSoQNU] TO DISK = @bakPath WITH INIT, NAME = N'CongVanSoQNU-FullBackup'`, {
-      bakPath,
-    });
+    let bakPath;
+    let backupType = 'FULL_DB';
+    if (db.DB_CLIENT === 'postgres') {
+      backupType = 'LOGICAL_JSON';
+      bakPath = path.join(backupDir, `CongVanSoQNU_PG_${stamp}.json`);
+      const [depts, users, docs, tasks, sigs, cfgs] = await Promise.all([
+        db.query(`SELECT * FROM dbo.Departments`),
+        db.query(`SELECT UserId, StaffCode, Username, FullName, Email, Phone, RoleCode, DepartmentId, IsActive FROM dbo.Users`),
+        db.query(`SELECT * FROM dbo.Documents`),
+        db.query(`SELECT * FROM dbo.DocumentProcessing`),
+        db.query(`SELECT * FROM dbo.DocumentSignatures`),
+        db.query(`SELECT * FROM dbo.SystemConfigs`),
+      ]);
+      fs.writeFileSync(
+        bakPath,
+        JSON.stringify(
+          {
+            exportedAt: new Date().toISOString(),
+            engine: 'postgresql',
+            tables: {
+              Departments: depts.recordset,
+              Users: users.recordset,
+              Documents: docs.recordset,
+              DocumentProcessing: tasks.recordset,
+              DocumentSignatures: sigs.recordset,
+              SystemConfigs: cfgs.recordset,
+            },
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } else {
+      bakPath = path.join(backupDir, `CongVanSoQNU_${stamp}.bak`);
+      // Thực hiện BACKUP DATABASE thật trên SQL Server 2022
+      await db.query(`BACKUP DATABASE [CongVanSoQNU] TO DISK = @bakPath WITH INIT, NAME = N'CongVanSoQNU-FullBackup'`, {
+        bakPath,
+      });
+    }
 
     const stat = fs.existsSync(bakPath) ? fs.statSync(bakPath) : { size: 0 };
     const sha256 = fs.existsSync(bakPath)
@@ -284,8 +319,8 @@ router.post('/backups', requireRole('ADMIN'), requirePermission('BACKUP_MANAGE')
     const ins = await db.query(
       `INSERT INTO dbo.BackupRecords (BackupType, FilePath, SizeBytes, Sha256Hash, Status, CreatedBy)
        OUTPUT INSERTED.*
-       VALUES ('FULL_DB', @fp, @sz, @hash, 'COMPLETED', @by)`,
-      { fp: bakPath, sz: stat.size, hash: sha256, by: req.user.userId }
+       VALUES (@bType, @fp, @sz, @hash, 'COMPLETED', @by)`,
+      { bType: backupType, fp: bakPath, sz: stat.size, hash: sha256, by: req.user.userId }
     );
 
     await logAudit({
@@ -297,7 +332,7 @@ router.post('/backups', requireRole('ADMIN'), requirePermission('BACKUP_MANAGE')
       severity: 'INFO',
     });
 
-    res.status(201).json({ message: 'Đã sao lưu cơ sở dữ liệu SQL Server thành công.', backup: ins.recordset[0] });
+    res.status(201).json({ message: 'Đã sao lưu cơ sở dữ liệu thành công.', backup: ins.recordset[0] });
   } catch (err) {
     next(err);
   }
@@ -312,7 +347,15 @@ router.post('/backups/:id/verify', requireRole('ADMIN'), requirePermission('BACK
       return res.status(404).json({ message: 'Không tìm thấy tệp sao lưu trên đĩa.' });
     }
 
-    await db.query(`RESTORE VERIFYONLY FROM DISK = @fp`, { fp: bak.FilePath });
+    if (db.DB_CLIENT === 'postgres' || bak.BackupType === 'LOGICAL_JSON') {
+      const actualHash = crypto.createHash('sha256').update(fs.readFileSync(bak.FilePath)).digest('hex');
+      if (bak.Sha256Hash && actualHash !== bak.Sha256Hash) {
+        return res.status(400).json({ message: 'Checksum SHA-256 của tệp sao lưu không khớp!' });
+      }
+      JSON.parse(fs.readFileSync(bak.FilePath, 'utf8'));
+    } else {
+      await db.query(`RESTORE VERIFYONLY FROM DISK = @fp`, { fp: bak.FilePath });
+    }
     await db.query(`UPDATE dbo.BackupRecords SET VerifiedAt = SYSDATETIME(), Status = 'VERIFIED' WHERE BackupId = @id`, { id });
 
     await logAudit({
@@ -320,10 +363,10 @@ router.post('/backups/:id/verify', requireRole('ADMIN'), requirePermission('BACK
       action: 'VERIFY_DB_BACKUP',
       entityType: 'BACKUP',
       entityId: `#${id}`,
-      details: `Kiểm thử khả năng phục hồi bản sao lưu #${id} (RESTORE VERIFYONLY) thành công`,
+      details: `Kiểm thử khả năng phục hồi bản sao lưu #${id} thành công`,
     });
 
-    res.json({ message: 'Kiểm thử toàn vẹn bản sao lưu (RESTORE VERIFYONLY) thành công!' });
+    res.json({ message: 'Kiểm thử toàn vẹn bản sao lưu thành công!' });
   } catch (err) {
     next(err);
   }

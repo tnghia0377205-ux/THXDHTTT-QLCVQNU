@@ -1,70 +1,58 @@
-# Hướng dẫn Triển khai Miễn phí 24/7 (Koyeb + Azure SQL Free) & Tự động Đồng bộ khi Chỉnh sửa
+# Hướng dẫn Triển khai Cloud Miễn phí Trọn đời (Không cần Thẻ / Không cần Tài khoản Sinh viên Microsoft)
 
-Hệ thống **Công văn số QNU** đã được đóng gói sẵn để chạy hợp nhất cả Frontend (`client/dist`) và Backend API (`/api/*`) trong **1 dịch vụ duy nhất** qua [Dockerfile](../../Dockerfile), đồng thời tích hợp [autoMigrate.js](../../server/src/config/autoMigrate.js) để tự động áp dụng các file SQL trong `database/` và khởi tạo dữ liệu mẫu trên Cloud SQL Server.
+Hệ thống **Công văn số QNU** hỗ trợ **CSDL kép (`mssql` trên Windows local & `postgres` trên Cloud)** thông qua [db.js](../../server/src/config/db.js), [postgresCompat.js](../../server/src/config/postgresCompat.js) và [autoMigrate.js](../../server/src/config/autoMigrate.js).
 
----
-
-## Phần 1: Tạo Cơ sở dữ liệu SQL Server Miễn phí (Azure for Students)
-*(Không cần thẻ tín dụng — chỉ cần email sinh viên `.edu.vn`)*
-
-1. Đăng ký gói **Azure for Students** tại `https://azure.microsoft.com/en-us/free/students`.
-2. Vào **Azure Portal** -> tìm **SQL databases** -> bấm **Create**:
-   - **Want to try Azure SQL Database for free?**: chọn **Apply offer** (gói Free: 32 GB lưu trữ + 100.000 vCore-giây/tháng).
-   - **Database name**: `CongVanSoQNU`.
-   - **Server -> Create new**: tạo tên server (VD `qnu-sql-server`), chọn **Use SQL authentication**, đặt **Server admin login** và **Password** -> ghi nhớ 2 thông số này.
-3. Sau khi tạo xong DB -> vào mục **Networking / Firewalls** của SQL Server vừa tạo -> tick bật **Allow Azure services and resources to access this server** và thêm rule `0.0.0.0` - `255.255.255.255` (để container Koyeb truy cập được).
-4. Ghi lại 4 thông số kết nối:
-   - `DB_SERVER`: `<ten-server>.database.windows.net`
-   - `DB_NAME`: `CongVanSoQNU`
-   - `DB_USER`: `<admin-login>`
-   - `DB_PASSWORD`: `<password>`
+Mọi chỉnh sửa về sau chỉ cần `git commit` + `git push origin main`: nền tảng Cloud tự động build lại [Dockerfile](../../Dockerfile) và tự động chạy migration mới nhất vào CSDL.
 
 ---
 
-## Phần 2: Triển khai Web lên Koyeb Miễn phí (Mở cổng SMTP 587 để gửi Gmail)
-*(Khuyến nghị dùng Koyeb thay vì Render Free vì Koyeb Free không chặn cổng SMTP 587 của Gmail)*
+## Kiến trúc khuyên dùng (Miễn phí 100%, không cần thẻ tín dụng, gửi Gmail SMTP bình thường)
+- **Database Cloud:** **Neon (`neon.tech`)** — PostgreSQL miễn phí trọn đời, đăng nhập 1 chạm bằng GitHub, không đòi thẻ ngân hàng. *(Hoặc Supabase Free / Render Free Postgres).*
+- **Web App Cloud:** **Koyeb (`app.koyeb.com`)** — Miễn phí trọn đời, đăng nhập bằng GitHub, mở cổng SMTP `587` để gửi Gmail bình thường, hỗ trợ Auto-deploy khi `git push`.
 
-1. Truy cập `https://app.koyeb.com` -> đăng nhập bằng **GitHub**.
-2. Bấm **Create Web Service** -> chọn **GitHub** -> chọn repository `THXDHTTT-QLCVQNU`, nhánh **`main`**.
-3. **Bật Auto-deploy**: đảm bảo tùy chọn **Auto deploy on push** đang bật (mặc định bật) để sau này bạn sửa code và `git push` là Koyeb tự động đồng bộ lại ngay.
-4. Tại mục **Builder**: chọn **Dockerfile** (Koyeb sẽ tự nhận `Dockerfile` ở thư mục gốc).
-5. Tại mục **Instance**: chọn gói **Free** (`512MB RAM`).
-6. Tại mục **Environment variables** -> điền các biến sau:
+---
+
+## Phần 1: Tạo Cơ sở dữ liệu PostgreSQL miễn phí trên Neon (1 phút)
+
+1. Mở [neon.tech](https://neon.tech/) -> bấm **Sign up** -> đăng nhập thẳng bằng **GitHub**.
+2. Tạo Project mới: đặt tên `cong-van-so-qnu` (Region chọn **Singapore (`aws-ap-southeast-1`)** cho nhanh từ Việt Nam).
+3. Ngay màn hình **Connection Details**, bấm **Copy** chuỗi kết nối dạng:  
+   `postgresql://neondb_owner:...@ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`  
+   *(Đây chính là giá trị của biến **`DATABASE_URL`**).*
+
+---
+
+## Phần 2: Triển khai Web lên Koyeb & Lấy Link Web công khai
+
+1. Mở [app.koyeb.com](https://app.koyeb.com/) -> đăng nhập bằng **GitHub**.
+2. Bấm **Create Service** -> chọn **GitHub** -> chọn repo `THXDHTTT-QLCVQNU`, nhánh **`main`**.
+3. Mục **Builder**: chọn **`Dockerfile`**.
+4. Mục **Instance**: chọn **`Free`**.
+5. Mục **Environment variables** -> khai báo:
    - `NODE_ENV` = `production`
-   - `PORT` = `5050` *(và tại mục **Ports** bên dưới khai báo port `5050`)*
-   - `DB_AUTH_MODE` = `sql`
+   - `PORT` = `5050`
+   - `DB_CLIENT` = `postgres`
    - `DB_AUTO_MIGRATE` = `true`
-   - `DB_ENCRYPT` = `true`
-   - `DB_SERVER` = `<ten-server>.database.windows.net`
-   - `DB_PORT` = `1433`
-   - `DB_NAME` = `CongVanSoQNU`
-   - `DB_USER` = `<admin-login>`
-   - `DB_PASSWORD` = `<password>`
-   - `JWT_ACCESS_SECRET` = *(chuỗi ngẫu nhiên dài >= 32 ký tự)*
-   - `JWT_REFRESH_SECRET` = *(chuỗi ngẫu nhiên khác >= 32 ký tự)*
+   - `DATABASE_URL` = *(dán chuỗi `postgresql://...` vừa copy từ Neon ở Phần 1)*
+   - `JWT_ACCESS_SECRET` = *(chuỗi bí mật >= 32 ký tự)*
+   - `JWT_REFRESH_SECRET` = *(chuỗi bí mật khác >= 32 ký tự)*
    - `SMTP_HOST` = `smtp.gmail.com`
    - `SMTP_PORT` = `587`
    - `SMTP_SECURE` = `false`
-   - `SMTP_USER` = `tnghia0377.205@gmail.com` *(hoặc Gmail gửi thư bạn đã bật App Password)*
-   - `SMTP_PASS` = `<16 ky tu Google App Password>`
+   - `SMTP_USER` = `tnghia0377.205@gmail.com` *(hoặc Gmail đã bật App Password)*
+   - `SMTP_PASS` = `<16-ky-tu-google-app-password>`
    - `SMTP_FROM` = `Công văn số QNU <tnghia0377.205@gmail.com>`
-7. Bấm **Deploy**. Ở lần chạy đầu tiên:
-   - Hệ thống tự build Frontend + Backend trong ~2 phút.
-   - Server tự chạy `01_schema.sql`, `03_migration_v2.sql`, `05_migration_v3.sql` và tự seed tài khoản/công văn mẫu vào Azure SQL (`AutoMigrate`).
-8. Sau khi Deploy xong và nhận được URL (dạng `https://cong-van-so-qnu-xxx.koyeb.app`), bạn thêm 1 biến môi trường:
-   - `APP_PUBLIC_URL` = `https://<url-koyeb-cua-ban>` (để link đăng nhập trong email trỏ đúng lên cloud).
+6. Mục **Exposed ports**: đặt Port **`5050`**, Protocol **`HTTP`**, Health check path `/api/health`.
+7. Bấm **Deploy** -> đợi **2–4 phút**.
+   - Lần khởi động đầu tiên, hệ thống tự chạy [00_schema_pg.sql](../../database/postgres/00_schema_pg.sql) và nạp sẵn toàn bộ tài khoản/công văn mẫu lên Neon PostgreSQL.
+8. Khi trạng thái chuyển **`Healthy`**, mở link `https://...koyeb.app` và bổ sung biến `APP_PUBLIC_URL` = link đó trên Koyeb -> **Redeploy**.
 
 ---
 
-## Phần 3: Quy trình Chỉnh sửa & Tự động Đồng bộ sau này
+## Phần 3: Tự động Đồng bộ khi Chỉnh sửa Hệ thống sau này
 
-1. **Khi sửa code Giao diện (`client/`) hoặc Backend (`server/`):**
-   - Chỉnh sửa và kiểm tra ở máy local (`npm run verify`).
-   - Chỉ cần `git commit` và `git push origin main` lên GitHub.
-   - Koyeb tự động kéo commit mới, chạy `Dockerfile` build lại `client/dist` + `server`, khởi động phiên bản mới trong **2–4 phút**.
-2. **Khi chỉnh sửa / nâng cấp Cấu trúc CSDL (`database/`):**
-   - Tạo file mới theo thứ tự, ví dụ `database/06_migration_v4.sql` (viết kiểm tra `IF COL_LENGTH(...) IS NULL` hoặc `IF OBJECT_ID(...) IS NULL` để an toàn chạy lại).
-   - Commit & `git push origin main`.
-   - Khi Koyeb khởi động phiên bản mới, `AutoMigrate` tự kiểm tra bảng `dbo.SchemaMigrations` và **tự động thực thi file `.sql` mới lên Azure SQL Database** (lưu SHA-256 tránh chạy trùng).
-3. **Lưu ý về Tệp đính kèm (`storage/attachments`):**
-   - Trên gói Free của Koyeb/Render, ổ đĩa container được tạo mới mỗi lần deploy. Với môi trường kiểm thử dùng lâu dài không mất file đính kèm cũ, có thể gắn thêm Persistent Volume và trỏ biến `STORAGE_DIR=/data/storage`.
+1. Sửa giao diện (`client/`) hoặc backend (`server/`), chạy kiểm thử ở máy local:
+   `cd server && node scripts/verifyAll.js`
+2. Đẩy lên GitHub:
+   `git add . && git commit -m "..." && git push origin main`
+3. Koyeb tự động kéo bản mới, build lại Frontend + Backend trong 2–4 phút. Nếu có thay đổi cấu trúc bảng CSDL, bổ sung script SQL theo thứ tự vào `database/postgres/` (và `database/` nếu chạy cả SQL Server local) để [autoMigrate.js](../../server/src/config/autoMigrate.js) tự áp dụng.

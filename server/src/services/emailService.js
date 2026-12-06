@@ -305,14 +305,19 @@ async function updateSmtpConfig({ host, port, secure, user, pass, from, updatedB
     SMTP_FROM: nextFrom,
   };
   for (const item of SMTP_SYSTEM_KEYS) {
-    await db.query(
-      `IF EXISTS (SELECT 1 FROM dbo.SystemConfigs WHERE ConfigKey = @k)
-         UPDATE dbo.SystemConfigs SET ConfigValue = @v, UpdatedBy = @u, UpdatedAt = SYSDATETIME() WHERE ConfigKey = @k
-       ELSE
-         INSERT INTO dbo.SystemConfigs (ConfigKey, ConfigValue, ConfigGroup, Description, UpdatedBy)
+    const existingCfg = await db.query(`SELECT ConfigKey FROM dbo.SystemConfigs WHERE ConfigKey = @k`, { k: item.configKey });
+    if (existingCfg.recordset.length > 0) {
+      await db.query(
+        `UPDATE dbo.SystemConfigs SET ConfigValue = @v, UpdatedBy = @u, UpdatedAt = SYSDATETIME() WHERE ConfigKey = @k`,
+        { k: item.configKey, v: envMap[item.envKey], u: updatedByUserId }
+      );
+    } else {
+      await db.query(
+        `INSERT INTO dbo.SystemConfigs (ConfigKey, ConfigValue, ConfigGroup, Description, UpdatedBy)
          VALUES (@k, @v, N'EMAIL', @d, @u)`,
-      { k: item.configKey, v: envMap[item.envKey], d: item.desc, u: updatedByUserId }
-    );
+        { k: item.configKey, v: envMap[item.envKey], d: item.desc, u: updatedByUserId }
+      );
+    }
   }
 
   const status = await getSmtpStatus();

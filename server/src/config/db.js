@@ -2,12 +2,30 @@ const path = require('path');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const mssql = require('mssql');
+const { Pool: PgPool, types: pgTypes } = require('pg');
+const { translateSqlToPostgres, restoreRowCase } = require('./postgresCompat');
+
+// Trả BIGINT (COUNT/SUM) và DATE về đúng kiểu JS tương thích SQL Server
+pgTypes.setTypeParser(20, (val) => (val === null ? null : parseInt(val, 10)));
+pgTypes.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
+pgTypes.setTypeParser(1082, (val) => val);
+
+const DB_CLIENT =
+  process.env.DATABASE_URL || (process.env.DB_CLIENT || '').toLowerCase() === 'postgres'
+    ? 'postgres'
+    : 'mssql';
 
 const RAW_AUTH_MODE = (process.env.DB_AUTH_MODE || 'windows').toLowerCase();
-const AUTH_MODE = RAW_AUTH_MODE === 'windows' && process.platform !== 'win32' ? 'sql' : RAW_AUTH_MODE;
+const AUTH_MODE =
+  DB_CLIENT === 'postgres'
+    ? 'postgres'
+    : RAW_AUTH_MODE === 'windows' && process.platform !== 'win32'
+    ? 'sql'
+    : RAW_AUTH_MODE;
+
 const DB_SERVER = process.env.DB_SERVER || 'localhost';
 const DB_NAME = process.env.DB_NAME || 'CongVanSoQNU';
-const DB_PORT = Number(process.env.DB_PORT || 1433);
+const DB_PORT = Number(process.env.DB_PORT || (DB_CLIENT === 'postgres' ? 5432 : 1433));
 const DB_ENCRYPT =
   process.env.DB_ENCRYPT !== undefined
     ? String(process.env.DB_ENCRYPT).toLowerCase() === 'true'
@@ -16,6 +34,41 @@ const DB_TRUST_CERT =
   process.env.DB_TRUST_CERT !== undefined
     ? String(process.env.DB_TRUST_CERT).toLowerCase() === 'true'
     : !DB_SERVER.toLowerCase().includes('.database.windows.net');
+
+let pgPool = null;
+function getPgPool() {
+  if (!pgPool) {
+    const connStr = process.env.DATABASE_URL;
+    const isLocalHost =
+      (connStr && /localhost|127\.0\.0\.1/.test(connStr)) ||
+      (!connStr && (DB_SERVER === 'localhost' || DB_SERVER === '127.0.0.1'));
+    const useSsl =
+      process.env.DB_SSL !== undefined
+        ? String(process.env.DB_SSL).toLowerCase() === 'true'
+        : !isLocalHost;
+
+    pgPool = connStr
+      ? new PgPool({
+          connectionString: connStr,
+          ssl: useSsl ? { rejectUnauthorized: false } : false,
+          max: 15,
+          idleTimeoutMillis: 30000,
+          connectionTimeoutMillis: 20000,
+        })
+      : new PgPool({
+          host: DB_SERVER,
+          port: DB_PORT,
+          database: DB_NAME,
+          user: process.env.DB_USER,
+          password: process.env.DB_PASSWORD,
+          ssl: useSsl ? { rejectUnauthorized: false } : false,
+          max: 15,
+          idleTimeoutMillis: 30000,
+          connectionTimeoutMillis: 20000,
+        });
+  }
+  return pgPool;
+}
 
 let mssqlPoolPromise = null;
 
@@ -134,7 +187,7 @@ class PowerShellSqlClient {
 }
 
 const windowsConnStr = `Server=${DB_SERVER};Database=${DB_NAME};Integrated Security=True;TrustServerCertificate=True;MultipleActiveResultSets=True;`;
-const winClient = AUTH_MODE === 'windows' ? new PowerShellSqlClient(windowsConnStr) : null;
+const winClient = DB_CLIENT === 'mssql' && AUTH_MODE === 'windows' ? new PowerShellSqlClient(windowsConnStr) : null;
 
 function bindMssqlParams(request, params = {}) {
   for (const [key, val] of Object.entries(params || {})) {
@@ -144,7 +197,19 @@ function bindMssqlParams(request, params = {}) {
   return request;
 }
 
+async function execPgQuery(clientOrPool, sqlText, params = {}) {
+  const { sql, values, aliasMap } = translateSqlToPostgres(sqlText, params);
+  const res = await clientOrPool.query(sql, values);
+  return {
+    recordset: (res.rows || []).map((r) => restoreRowCase(r, aliasMap)),
+    rowsAffected: [res.rowCount || 0],
+  };
+}
+
 async function query(sqlText, params = {}) {
+  if (DB_CLIENT === 'postgres') {
+    return execPgQuery(getPgPool(), sqlText, params);
+  }
   if (AUTH_MODE === 'windows') {
     return winClient.query(sqlText, params);
   }
@@ -153,7 +218,33 @@ async function query(sqlText, params = {}) {
   return request.query(sqlText);
 }
 
+async function rawExec(sqlText) {
+  if (DB_CLIENT === 'postgres') {
+    return getPgPool().query(sqlText);
+  }
+  return query(sqlText);
+}
+
 async function transaction(fn) {
+  if (DB_CLIENT === 'postgres') {
+    const client = await getPgPool().connect();
+    try {
+      await client.query('BEGIN');
+      const txCtx = {
+        query: (sqlText, params = {}) => execPgQuery(client, sqlText, params),
+      };
+      const result = await fn(txCtx);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (_) {}
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
   if (AUTH_MODE === 'windows') {
     return winClient.transaction(fn);
   }
@@ -177,13 +268,17 @@ async function transaction(fn) {
 }
 
 async function ping() {
-  const res = await query('SELECT 1 AS ok, DB_NAME() AS dbName');
+  const res = await query(
+    DB_CLIENT === 'postgres' ? 'SELECT 1 AS ok, current_database() AS dbName' : 'SELECT 1 AS ok, DB_NAME() AS dbName'
+  );
   return res.recordset[0];
 }
 
 module.exports = {
   query,
+  rawExec,
   transaction,
   ping,
   AUTH_MODE,
+  DB_CLIENT,
 };

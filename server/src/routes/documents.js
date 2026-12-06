@@ -60,11 +60,17 @@ async function allocateAtomicNumber(tx, direction) {
   const seqKey = `${direction}_${year}`;
   const prefixDefault = direction === 'INCOMING' ? `ĐẾN-${year}/` : '/QNU-HCTH';
 
-  await tx.query(
-    `IF NOT EXISTS (SELECT 1 FROM dbo.DocumentSequences WHERE SequenceKey = @k)
-     INSERT INTO dbo.DocumentSequences (SequenceKey, Prefix, LastValue) VALUES (@k, @p, 0)`,
-    { k: seqKey, p: prefixDefault }
-  );
+  const existingSeq = await tx.query(`SELECT SequenceKey FROM dbo.DocumentSequences WHERE SequenceKey = @k`, { k: seqKey });
+  if (existingSeq.recordset.length === 0) {
+    try {
+      await tx.query(
+        `INSERT INTO dbo.DocumentSequences (SequenceKey, Prefix, LastValue) VALUES (@k, @p, 0)`,
+        { k: seqKey, p: prefixDefault }
+      );
+    } catch (_) {
+      // Bỏ qua nếu luồng đồng thời vừa chèn SequenceKey cùng lúc
+    }
+  }
   const res = await tx.query(
     `UPDATE dbo.DocumentSequences WITH (UPDLOCK, ROWLOCK)
      SET LastValue = LastValue + 1, UpdatedAt = SYSDATETIME()
@@ -657,11 +663,16 @@ router.put('/:id', validateBody(docSchema), async (req, res, next) => {
       if (Array.isArray(d.recipientDepartmentIds)) {
         await tx.query(`DELETE FROM dbo.DocumentRecipients WHERE DocumentId = @id AND DeliveryStatus = 'CHO_PHAT_HANH'`, { id });
         for (const deptId of d.recipientDepartmentIds) {
-          await tx.query(
-            `IF NOT EXISTS (SELECT 1 FROM dbo.DocumentRecipients WHERE DocumentId = @id AND DepartmentId = @deptId)
-             INSERT INTO dbo.DocumentRecipients (DocumentId, DepartmentId, DeliveryStatus) VALUES (@id, @deptId, 'CHO_PHAT_HANH')`,
+          const hit = await tx.query(
+            `SELECT RecipientId FROM dbo.DocumentRecipients WHERE DocumentId = @id AND DepartmentId = @deptId`,
             { id, deptId }
           );
+          if (hit.recordset.length === 0) {
+            await tx.query(
+              `INSERT INTO dbo.DocumentRecipients (DocumentId, DepartmentId, DeliveryStatus) VALUES (@id, @deptId, 'CHO_PHAT_HANH')`,
+              { id, deptId }
+            );
+          }
         }
       }
     });
